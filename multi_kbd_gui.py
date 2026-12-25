@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""PySide6 GUI for multi_kbd_controller with live keyboard identification."""
+"""PySide6 GUI for keyboards-as-gamepads with live device identification."""
 
 from __future__ import annotations
 
+from datetime import datetime
 import os
 from pathlib import Path
 import selectors
@@ -13,23 +14,20 @@ import time
 import evdev
 from evdev import ecodes as e
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon
+from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QFrame,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QMainWindow,
-    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
-    QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -48,10 +46,10 @@ from multi_kbd_controller import (
 HIGHLIGHT_MS = 1200
 
 
-class KeyboardMonitorThread(QThread):
-    """Passively monitors ungrabbed keyboards and controllers so any input highlights them."""
+class DeviceMonitorThread(QThread):
+    """Passively monitors unassigned keyboards and controllers so any input highlights them."""
 
-    key_activity = Signal(str, str)  # (device_path, input_label)
+    device_activity = Signal(str, str)  # (device_path, input_label)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -98,7 +96,7 @@ class KeyboardMonitorThread(QThread):
 
     def run(self) -> None:
         open_devs: dict[str, evdev.InputDevice] = {}
-        abs_ranges: dict[str, dict[int, tuple[int, int, int]]] = {}  # path -> {axis: (min, center, max)}
+        abs_ranges: dict[str, dict[int, tuple[int, int, int]]] = {}
         with selectors.DefaultSelector() as selector:
             try:
                 while not self._stop_event.is_set():
@@ -107,7 +105,6 @@ class KeyboardMonitorThread(QThread):
                         with self._paths_lock:
                             desired = set(self._paths)
 
-                        # Close removed devices.
                         for path in list(open_devs.keys()):
                             if path not in desired:
                                 dev = open_devs.pop(path)
@@ -121,7 +118,6 @@ class KeyboardMonitorThread(QThread):
                                 except OSError:
                                     pass
 
-                        # Open newly added devices.
                         for path in desired:
                             if path in open_devs:
                                 continue
@@ -171,16 +167,16 @@ class KeyboardMonitorThread(QThread):
                         ranges = abs_ranges.get(path, {})
                         for event in events:
                             if event.type == e.EV_KEY and event.value == 1:
-                                self.key_activity.emit(path, self._event_label(e.EV_KEY, event.code))
+                                self.device_activity.emit(path, self._event_label(e.EV_KEY, event.code))
                             elif event.type == e.EV_ABS and event.code in ranges:
                                 amin, center, amax = ranges[event.code]
                                 span = max(1, amax - amin)
                                 if event.code in HAT and event.value != 0:
-                                    self.key_activity.emit(path, self._event_label(e.EV_ABS, event.code))
+                                    self.device_activity.emit(path, self._event_label(e.EV_ABS, event.code))
                                 elif event.code in TRIGGERS and (event.value - amin) > span * 0.25:
-                                    self.key_activity.emit(path, self._event_label(e.EV_ABS, event.code))
+                                    self.device_activity.emit(path, self._event_label(e.EV_ABS, event.code))
                                 elif event.code in STICKS and abs(event.value - center) > span * 0.25:
-                                    self.key_activity.emit(path, self._event_label(e.EV_ABS, event.code))
+                                    self.device_activity.emit(path, self._event_label(e.EV_ABS, event.code))
             finally:
                 self._close_devices(selector, open_devs)
 
@@ -218,8 +214,83 @@ class ControllerThread(QThread):
         self.worker.toggle_mode()
 
 
-class PlayerRowWidget(QFrame):
-    """UI card representing one keyboard or controller -> virtual gamepad slot."""
+class DeviceCardWidget(QFrame):
+    """Selectable card representing one unassigned detected keyboard or controller."""
+
+    add_requested = Signal(object)  # (DeviceInfo)
+
+    def __init__(self, dev: DeviceInfo, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.dev = dev
+        self._active = False
+        self.setObjectName("DeviceCard")
+        self.setProperty("active", False)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(12, 9, 12, 9)
+        layout.setSpacing(10)
+
+        # Activity dot / key pill
+        self.activity_pill = QLabel("Idle")
+        self.activity_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.activity_pill.setFixedWidth(108)
+        self.activity_pill.setObjectName("ActivityIdle")
+        layout.addWidget(self.activity_pill)
+
+        # Type badge
+        is_pad = dev.kind == "gamepad"
+        type_badge = QLabel("CONTROLLER" if is_pad else "KEYBOARD")
+        type_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        type_badge.setFixedWidth(88)
+        type_badge.setObjectName("TypeController" if is_pad else "TypeKeyboard")
+        layout.addWidget(type_badge)
+
+        # Device name & details
+        text_col = QVBoxLayout()
+        text_col.setSpacing(1)
+        name_lbl = QLabel(dev.name)
+        name_lbl.setObjectName("DeviceName")
+        details = dev.path
+        if dev.by_id:
+            details += f"  •  {dev.by_id}"
+        sub_lbl = QLabel(details)
+        sub_lbl.setObjectName("DeviceSub")
+        text_col.addWidget(name_lbl)
+        text_col.addWidget(sub_lbl)
+        layout.addLayout(text_col, stretch=1)
+
+        # Add button
+        add_btn = QPushButton("+ Add Player")
+        add_btn.setObjectName("SecondaryButton")
+        add_btn.setFixedWidth(110)
+        add_btn.clicked.connect(lambda: self.add_requested.emit(self.dev))
+        layout.addWidget(add_btn)
+
+    def set_activity(self, label: str | None) -> None:
+        active = label is not None
+        if active:
+            self.activity_pill.setText(f"● {label}")
+            self.activity_pill.setObjectName("ActivityLive")
+        else:
+            self.activity_pill.setText("Idle")
+            self.activity_pill.setObjectName("ActivityIdle")
+        self.activity_pill.style().unpolish(self.activity_pill)
+        self.activity_pill.style().polish(self.activity_pill)
+
+        if self._active != active:
+            self._active = active
+            self.setProperty("active", active)
+            self.style().unpolish(self)
+            self.style().polish(self)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        self.add_requested.emit(self.dev)
+        super().mouseDoubleClickEvent(event)
+
+
+class PlayerCardWidget(QFrame):
+    """Card representing one assigned player slot."""
 
     running_changed = Signal(str, bool)  # (device_path, is_running)
     remove_requested = Signal(object)  # (self)
@@ -227,39 +298,48 @@ class PlayerRowWidget(QFrame):
 
     def __init__(
         self,
-        kbd: DeviceInfo,
+        dev: DeviceInfo,
+        slot_num: int,
         default_name: str,
         default_profile: str = "x360",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.kbd = kbd
-        self.is_gamepad = kbd.kind == "gamepad"
+        self.dev = dev
+        self.is_gamepad = dev.kind == "gamepad"
         self._thread: ControllerThread | None = None
         self._state = "stopped"
 
-        self.setObjectName("PlayerRow")
-        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self.setObjectName("PlayerCard")
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(10)
 
-        # Left: editable controller name + device path
+        # Player number pill
+        slot_pill = QLabel(f"P{slot_num}")
+        slot_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        slot_pill.setFixedSize(36, 36)
+        slot_pill.setObjectName("SlotBadge")
+        layout.addWidget(slot_pill)
+
+        # Left: editable controller name + device subtitle
         info_col = QVBoxLayout()
-        info_col.setSpacing(2)
+        info_col.setSpacing(3)
         self.name_edit = QLineEdit(default_name)
         self.name_edit.setPlaceholderText("Virtual controller name")
+        self.name_edit.setMaximumWidth(280)
         self.name_edit.setMinimumWidth(160)
         kind_tag = "Controller" if self.is_gamepad else "Keyboard"
-        kbd_label = QLabel(f"[{kind_tag}] {kbd.name}  ({kbd.path})")
-        kbd_label.setObjectName("MutedLabel")
+        sub_lbl = QLabel(f"{kind_tag}  •  {dev.name}  ({dev.path})")
+        sub_lbl.setObjectName("DeviceSub")
         info_col.addWidget(self.name_edit)
-        info_col.addWidget(kbd_label)
-        layout.addLayout(info_col, stretch=2)
+        info_col.addWidget(sub_lbl)
+        layout.addLayout(info_col, stretch=1)
 
         # Profile selector
         self.profile_combo = QComboBox()
+        self.profile_combo.setFixedWidth(96)
         for prof in PROFILES:
             self.profile_combo.addItem(prof, prof)
         idx = self.profile_combo.findData(default_profile)
@@ -272,16 +352,17 @@ class PlayerRowWidget(QFrame):
         )
         layout.addWidget(self.profile_combo)
 
-        # Status badge
+        # Status pill
         self.status_badge = QLabel("STOPPED")
         self.status_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.status_badge.setMinimumWidth(112)
-        self.status_badge.setObjectName("StatusBadge")
+        self.status_badge.setFixedWidth(106)
+        self.status_badge.setObjectName("StatusStopped")
         layout.addWidget(self.status_badge)
 
         # Toggle Gamepad / Passthrough (keyboard only)
         self.mode_btn = QPushButton("Passthrough")
-        self.mode_btn.setEnabled(False)
+        self.mode_btn.setObjectName("SecondaryButton")
+        self.mode_btn.setFixedWidth(116)
         self.mode_btn.setVisible(not self.is_gamepad)
         self.mode_btn.setToolTip(
             "Switch between Gamepad and Passthrough mode (same as F10/NumLock).\n"
@@ -290,14 +371,18 @@ class PlayerRowWidget(QFrame):
         self.mode_btn.clicked.connect(self._on_toggle_mode)
         layout.addWidget(self.mode_btn)
 
-        # Start / Stop
+        # Start / Stop button
         self.start_btn = QPushButton("Start")
-        self.start_btn.setMinimumWidth(72)
+        self.start_btn.setFixedWidth(74)
+        self.start_btn.setObjectName("PrimaryButton")
         self.start_btn.clicked.connect(self._on_start_stop)
         layout.addWidget(self.start_btn)
 
-        # Remove
+        # Remove button
         self.remove_btn = QPushButton("Remove")
+        self.remove_btn.setFixedWidth(76)
+        self.remove_btn.setObjectName("DangerGhostButton")
+        self.remove_btn.setToolTip("Remove from players and return device to Available Devices")
         self.remove_btn.clicked.connect(self._on_remove)
         layout.addWidget(self.remove_btn)
 
@@ -306,67 +391,63 @@ class PlayerRowWidget(QFrame):
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.isRunning()
 
+    def _set_badge_style(self, text: str, obj_name: str, tooltip: str = "") -> None:
+        self.status_badge.setText(text)
+        self.status_badge.setObjectName(obj_name)
+        self.status_badge.setToolTip(tooltip)
+        self.status_badge.style().unpolish(self.status_badge)
+        self.status_badge.style().polish(self.status_badge)
+
+    def _set_start_btn(self, text: str, obj_name: str) -> None:
+        self.start_btn.setText(text)
+        self.start_btn.setObjectName(obj_name)
+        self.start_btn.style().unpolish(self.start_btn)
+        self.start_btn.style().polish(self.start_btn)
+
     def _apply_state(self, state: str, detail: str = "") -> None:
         self._state = state
         if state == "gamepad":
-            self.status_badge.setText("GAMEPAD")
-            self.status_badge.setStyleSheet(
-                "background:#166534; color:#dcfce7; border-radius:6px; padding:4px 8px; font-weight:600;"
-            )
-            self.mode_btn.setText("To Passthrough")
+            self._set_badge_style("GAMEPAD", "StatusGamepad")
+            self.mode_btn.setText("Passthrough")
             self.mode_btn.setEnabled(True)
-            self.start_btn.setText("Stop")
+            self._set_start_btn("Stop", "StopButton")
             self.name_edit.setEnabled(False)
             self.profile_combo.setEnabled(False)
         elif state == "bridged":
-            self.status_badge.setText("BRIDGED")
-            self.status_badge.setStyleSheet(
-                "background:#0369a1; color:#e0f2fe; border-radius:6px; padding:4px 8px; font-weight:600;"
-            )
+            self._set_badge_style("BRIDGED", "StatusBridged")
             self.mode_btn.setEnabled(False)
-            self.start_btn.setText("Stop")
+            self._set_start_btn("Stop", "StopButton")
             self.name_edit.setEnabled(False)
             self.profile_combo.setEnabled(False)
         elif state == "passthrough":
-            self.status_badge.setText("PASSTHROUGH")
-            self.status_badge.setStyleSheet(
-                "background:#92400e; color:#fef3c7; border-radius:6px; padding:4px 8px; font-weight:600;"
-            )
+            self._set_badge_style("PASSTHROUGH", "StatusPassthrough")
             self.mode_btn.setText("To Gamepad")
             self.mode_btn.setEnabled(True)
-            self.start_btn.setText("Stop")
+            self._set_start_btn("Stop", "StopButton")
             self.name_edit.setEnabled(False)
             self.profile_combo.setEnabled(False)
         elif state == "error":
-            self.status_badge.setText("ERROR")
-            self.status_badge.setStyleSheet(
-                "background:#991b1b; color:#fee2e2; border-radius:6px; padding:4px 8px; font-weight:600;"
-            )
-            if detail:
-                self.status_badge.setToolTip(detail)
+            self._set_badge_style("ERROR", "StatusError", detail)
             self.mode_btn.setEnabled(False)
-            self.start_btn.setText("Start")
+            self._set_start_btn("Start", "PrimaryButton")
             self.name_edit.setEnabled(True)
             self.profile_combo.setEnabled(True)
         else:
-            self.status_badge.setText("STOPPED")
-            self.status_badge.setStyleSheet(
-                "background:#374151; color:#e5e7eb; border-radius:6px; padding:4px 8px; font-weight:600;"
-            )
+            self._set_badge_style("STOPPED", "StatusStopped")
             self.mode_btn.setText("Passthrough")
             self.mode_btn.setEnabled(False)
-            self.start_btn.setText("Start")
+            self._set_start_btn("Start", "PrimaryButton")
             self.name_edit.setEnabled(True)
             self.profile_combo.setEnabled(True)
 
     def start(self) -> None:
         if self.is_running():
             return
-        name = self.name_edit.text().strip() or f"Virtual Pad ({self.kbd.path})"
+        name = self.name_edit.text().strip() or f"Virtual Pad ({self.dev.path})"
         profile = str(self.profile_combo.currentData())
 
-        self.running_changed.emit(self.kbd.path, True)
-        thread = ControllerThread(self.kbd, name, profile, self)
+        self.running_changed.emit(self.dev.path, True)
+        thread = ControllerThread(self.dev, name, profile, self)
         thread.status_changed.connect(self._on_status_changed)
         thread.log_message.connect(self.log_message.emit)
         thread.finished.connect(self._on_thread_finished)
@@ -396,7 +477,7 @@ class PlayerRowWidget(QFrame):
         if self._state != "error":
             self._apply_state("stopped")
         self._thread = None
-        self.running_changed.emit(self.kbd.path, False)
+        self.running_changed.emit(self.dev.path, False)
 
     def _on_remove(self) -> None:
         if self.is_running():
@@ -408,20 +489,22 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("Keyboards as Gamepads")
-        icon_path = Path(__file__).resolve().parent / "assets" / "icon.svg"
-        if icon_path.exists():
-            self.setWindowIcon(QIcon(str(icon_path)))
-        self.resize(880, 620)
+        self._icon_path = Path(__file__).resolve().parent / "assets" / "icon.svg"
+        if self._icon_path.exists():
+            self.setWindowIcon(QIcon(str(self._icon_path)))
+        self.resize(980, 660)
+        self.setMinimumSize(780, 500)
 
-        self._keyboards: list[DeviceInfo] = []
-        self._row_by_path: dict[str, int] = {}
+        self._all_devices: list[DeviceInfo] = []
+        self._device_cards: dict[str, DeviceCardWidget] = {}
+        self._assigned_paths: set[str] = set()
         self._last_hit: dict[str, float] = {}
-        self._player_rows: list[PlayerRowWidget] = []
+        self._player_cards: list[PlayerCardWidget] = []
         self._running_paths: set[str] = set()
         self._next_player_num = 1
 
-        self._monitor = KeyboardMonitorThread(self)
-        self._monitor.key_activity.connect(self._on_key_activity)
+        self._monitor = DeviceMonitorThread(self)
+        self._monitor.device_activity.connect(self._on_device_activity)
         self._monitor.start()
 
         self._fade_timer = QTimer(self)
@@ -431,16 +514,51 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._apply_styles()
-        self.refresh_keyboards()
+        self.refresh_devices()
 
     def _build_ui(self) -> None:
         central = QWidget()
+        central.setObjectName("AppRoot")
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
-        root.setContentsMargins(14, 14, 14, 14)
-        root.setSpacing(10)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(12)
 
-        # Permission warning banner (shown only when access is missing)
+        # --- Header Bar ---
+        header = QHBoxLayout()
+        header.setSpacing(12)
+
+        if self._icon_path.exists():
+            logo = QLabel()
+            pix = QPixmap(str(self._icon_path)).scaled(
+                36, 36, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+            )
+            logo.setPixmap(pix)
+            header.addWidget(logo)
+
+        title_col = QVBoxLayout()
+        title_col.setSpacing(0)
+        app_title = QLabel("Keyboards as Gamepads")
+        app_title.setObjectName("AppTitle")
+        app_sub = QLabel("Map physical keyboards and wired/wireless controllers to virtual X360 or DS4 pads")
+        app_sub.setObjectName("AppSubtitle")
+        title_col.addWidget(app_title)
+        title_col.addWidget(app_sub)
+        header.addLayout(title_col, stretch=1)
+
+        self.summary_pill = QLabel("0 available • 0 players")
+        self.summary_pill.setObjectName("SummaryPill")
+        header.addWidget(self.summary_pill)
+
+        self.refresh_btn = QPushButton("Refresh")
+        self.refresh_btn.setObjectName("SecondaryButton")
+        self.refresh_btn.setFixedWidth(90)
+        self.refresh_btn.clicked.connect(self.refresh_devices)
+        header.addWidget(self.refresh_btn)
+
+        root.addLayout(header)
+
+        # --- Permission Banner ---
         self.perm_banner = QLabel()
         self.perm_banner.setObjectName("PermBanner")
         self.perm_banner.setWordWrap(True)
@@ -448,57 +566,58 @@ class MainWindow(QMainWindow):
         self.perm_banner.setVisible(False)
         root.addWidget(self.perm_banner)
 
+        # --- Vertical Splitter ---
         splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.setHandleWidth(8)
         root.addWidget(splitter, stretch=1)
 
-        # --- Top section: Detected Keyboards & Controllers ---
-        kbd_container = QWidget()
-        kbd_layout = QVBoxLayout(kbd_container)
-        kbd_layout.setContentsMargins(0, 0, 0, 0)
-        kbd_layout.setSpacing(6)
+        # --- Available Devices Section ---
+        avail_card = QFrame()
+        avail_card.setObjectName("SectionCard")
+        avail_layout = QVBoxLayout(avail_card)
+        avail_layout.setContentsMargins(14, 12, 14, 12)
+        avail_layout.setSpacing(8)
 
-        kbd_header = QHBoxLayout()
-        title_lbl = QLabel("Detected Keyboards & Controllers")
-        title_lbl.setObjectName("SectionTitle")
-        hint_lbl = QLabel("Press any key/button or move a stick to light up its row")
-        hint_lbl.setObjectName("MutedLabel")
-        self.refresh_btn = QPushButton("Refresh")
-        self.refresh_btn.clicked.connect(self.refresh_keyboards)
-        self.add_btn = QPushButton("Add as Player")
-        self.add_btn.clicked.connect(self._add_selected_keyboard)
-        kbd_header.addWidget(title_lbl)
-        kbd_header.addWidget(hint_lbl)
-        kbd_header.addStretch(1)
-        kbd_header.addWidget(self.refresh_btn)
-        kbd_header.addWidget(self.add_btn)
-        kbd_layout.addLayout(kbd_header)
+        avail_header = QHBoxLayout()
+        avail_title = QLabel("Available Devices")
+        avail_title.setObjectName("SectionTitle")
+        avail_hint = QLabel("Press any key, button, or move a stick to light it up • Added devices move to Players")
+        avail_hint.setObjectName("SectionHint")
+        avail_header.addWidget(avail_title)
+        avail_header.addWidget(avail_hint)
+        avail_header.addStretch(1)
+        avail_layout.addLayout(avail_header)
 
-        self.kbd_table = QTableWidget(0, 5)
-        self.kbd_table.setHorizontalHeaderLabels(["Activity", "Type", "Device", "Event Path", "ID Symlink"])
-        self.kbd_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.kbd_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
-        self.kbd_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.kbd_table.verticalHeader().setVisible(False)
-        self.kbd_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self.kbd_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self.kbd_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.kbd_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        self.kbd_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
-        self.kbd_table.itemDoubleClicked.connect(lambda _: self._add_selected_keyboard())
-        kbd_layout.addWidget(self.kbd_table)
-        splitter.addWidget(kbd_container)
+        self.avail_scroll = QScrollArea()
+        self.avail_scroll.setWidgetResizable(True)
+        self.avail_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.avail_scroll.setObjectName("TransparentScroll")
+        self.avail_inner = QWidget()
+        self.avail_inner.setObjectName("TransparentInner")
+        self.avail_list_layout = QVBoxLayout(self.avail_inner)
+        self.avail_list_layout.setContentsMargins(0, 0, 2, 0)
+        self.avail_list_layout.setSpacing(6)
+        self.empty_avail_lbl = QLabel("No unassigned devices found. Plug in a device or click Refresh.")
+        self.empty_avail_lbl.setObjectName("EmptyState")
+        self.empty_avail_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.avail_list_layout.addWidget(self.empty_avail_lbl)
+        self.avail_list_layout.addStretch(1)
+        self.avail_scroll.setWidget(self.avail_inner)
+        avail_layout.addWidget(self.avail_scroll)
+        splitter.addWidget(avail_card)
 
-        # --- Middle section: Player Slots ---
-        players_container = QWidget()
-        players_layout = QVBoxLayout(players_container)
-        players_layout.setContentsMargins(0, 6, 0, 0)
-        players_layout.setSpacing(6)
+        # --- Players Section ---
+        players_card = QFrame()
+        players_card.setObjectName("SectionCard")
+        players_layout = QVBoxLayout(players_card)
+        players_layout.setContentsMargins(14, 12, 14, 12)
+        players_layout.setSpacing(8)
 
         players_header = QHBoxLayout()
         players_title = QLabel("Players")
         players_title.setObjectName("SectionTitle")
-        players_hint = QLabel("Keyboards: F10/NumLock toggles passthrough • Stop removes a virtual pad")
-        players_hint.setObjectName("MutedLabel")
+        players_hint = QLabel("Keyboards: F10 / NumLock toggles passthrough • Stop removes virtual pad")
+        players_hint.setObjectName("SectionHint")
         players_header.addWidget(players_title)
         players_header.addWidget(players_hint)
         players_header.addStretch(1)
@@ -507,63 +626,354 @@ class MainWindow(QMainWindow):
         self.players_scroll = QScrollArea()
         self.players_scroll.setWidgetResizable(True)
         self.players_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.players_scroll.setObjectName("TransparentScroll")
         self.players_inner = QWidget()
+        self.players_inner.setObjectName("TransparentInner")
         self.players_list_layout = QVBoxLayout(self.players_inner)
-        self.players_list_layout.setContentsMargins(0, 0, 0, 0)
+        self.players_list_layout.setContentsMargins(0, 0, 2, 0)
         self.players_list_layout.setSpacing(6)
-        self.empty_players_lbl = QLabel('No players added yet. Select a keyboard or controller above and click "Add as Player" (or double-click it).')
-        self.empty_players_lbl.setObjectName("MutedLabel")
+        self.empty_players_lbl = QLabel('No players yet. Click "+ Add Player" (or double-click) on a device above.')
+        self.empty_players_lbl.setObjectName("EmptyState")
         self.empty_players_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.players_list_layout.addWidget(self.empty_players_lbl)
         self.players_list_layout.addStretch(1)
         self.players_scroll.setWidget(self.players_inner)
         players_layout.addWidget(self.players_scroll)
-        splitter.addWidget(players_container)
+        splitter.addWidget(players_card)
 
-        # --- Bottom section: Log ---
-        log_container = QWidget()
-        log_layout = QVBoxLayout(log_container)
-        log_layout.setContentsMargins(0, 6, 0, 0)
-        log_layout.setSpacing(4)
-        log_title = QLabel("Log")
+        # --- Log Section ---
+        log_card = QFrame()
+        log_card.setObjectName("SectionCard")
+        log_layout = QVBoxLayout(log_card)
+        log_layout.setContentsMargins(14, 10, 14, 10)
+        log_layout.setSpacing(6)
+
+        log_header = QHBoxLayout()
+        log_title = QLabel("Activity Log")
         log_title.setObjectName("SectionTitle")
+        clear_btn = QPushButton("Clear")
+        clear_btn.setObjectName("GhostButton")
+        clear_btn.setFixedWidth(64)
+        log_header.addWidget(log_title)
+        log_header.addStretch(1)
+        log_header.addWidget(clear_btn)
+        log_layout.addLayout(log_header)
+
         self.log_view = QPlainTextEdit()
+        self.log_view.setObjectName("LogConsole")
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(300)
-        log_layout.addWidget(log_title)
+        self.log_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        clear_btn.clicked.connect(self.log_view.clear)
         log_layout.addWidget(self.log_view)
-        splitter.addWidget(log_container)
+        splitter.addWidget(log_card)
 
-        splitter.setSizes([210, 220, 120])
+        splitter.setSizes([210, 220, 115])
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 2)
+        splitter.setStretchFactor(2, 1)
 
     def _apply_styles(self) -> None:
         self.setStyleSheet(
             """
+            #AppRoot, QMainWindow {
+                background-color: #0b1220;
+                color: #e2e8f0;
+            }
+            QLabel {
+                color: #e2e8f0;
+                background: transparent;
+            }
+            #AppTitle {
+                font-size: 18px;
+                font-weight: 700;
+                color: #f8fafc;
+            }
+            #AppSubtitle {
+                font-size: 12px;
+                color: #94a3b8;
+            }
+            #SummaryPill {
+                background-color: #162032;
+                border: 1px solid #2a3950;
+                border-radius: 12px;
+                padding: 4px 12px;
+                font-size: 12px;
+                color: #cbd5e1;
+            }
+            #SectionCard {
+                background-color: #111b2e;
+                border: 1px solid #223047;
+                border-radius: 10px;
+            }
             #SectionTitle {
-                font-size: 14px;
+                font-size: 13px;
+                font-weight: 700;
+                color: #f1f5f9;
+            }
+            #SectionHint {
+                font-size: 11px;
+                color: #64748b;
+            }
+            #TransparentScroll, #TransparentInner {
+                background: transparent;
+                border: none;
+            }
+            #EmptyState {
+                color: #64748b;
+                font-size: 12px;
+                padding: 20px;
+                border: 1px dashed #243248;
+                border-radius: 8px;
+            }
+            #DeviceCard {
+                background-color: #172338;
+                border: 1px solid #26354d;
+                border-radius: 8px;
+            }
+            #DeviceCard:hover {
+                border: 1px solid #3b82f6;
+                background-color: #1b2942;
+            }
+            #DeviceCard[active="true"] {
+                background-color: #0d3326;
+                border: 1px solid #22c55e;
+            }
+            #PlayerCard {
+                background-color: #172338;
+                border: 1px solid #2a3a54;
+                border-radius: 8px;
+            }
+            #DeviceName {
+                font-size: 13px;
+                font-weight: 600;
+                color: #f1f5f9;
+            }
+            #DeviceSub {
+                font-size: 11px;
+                color: #94a3b8;
+            }
+            #ActivityIdle {
+                background-color: #0f172a;
+                color: #64748b;
+                border: 1px solid #243248;
+                border-radius: 6px;
+                padding: 4px 6px;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            #ActivityLive {
+                background-color: #16a34a;
+                color: #ecfdf5;
+                border: 1px solid #4ade80;
+                border-radius: 6px;
+                padding: 4px 6px;
+                font-size: 11px;
                 font-weight: 700;
             }
-            #MutedLabel {
-                color: #9ca3af;
+            #TypeKeyboard {
+                background-color: #1e293b;
+                color: #cbd5e1;
+                border: 1px solid #334155;
+                border-radius: 6px;
+                padding: 3px 6px;
+                font-size: 10px;
+                font-weight: 700;
+            }
+            #TypeController {
+                background-color: #0c4a6e;
+                color: #bae6fd;
+                border: 1px solid #0284c7;
+                border-radius: 6px;
+                padding: 3px 6px;
+                font-size: 10px;
+                font-weight: 700;
+            }
+            #SlotBadge {
+                background-color: #0f172a;
+                color: #38bdf8;
+                border: 1px solid #1e3a5f;
+                border-radius: 8px;
+                font-size: 13px;
+                font-weight: 800;
+            }
+            #StatusStopped {
+                background-color: #1e293b;
+                color: #94a3b8;
+                border: 1px solid #334155;
+                border-radius: 6px;
+                padding: 5px 8px;
+                font-size: 11px;
+                font-weight: 700;
+            }
+            #StatusGamepad {
+                background-color: #14532d;
+                color: #bbf7d0;
+                border: 1px solid #22c55e;
+                border-radius: 6px;
+                padding: 5px 8px;
+                font-size: 11px;
+                font-weight: 700;
+            }
+            #StatusBridged {
+                background-color: #0c4a6e;
+                color: #bae6fd;
+                border: 1px solid #38bdf8;
+                border-radius: 6px;
+                padding: 5px 8px;
+                font-size: 11px;
+                font-weight: 700;
+            }
+            #StatusPassthrough {
+                background-color: #78350f;
+                color: #fde68a;
+                border: 1px solid #f59e0b;
+                border-radius: 6px;
+                padding: 5px 8px;
+                font-size: 11px;
+                font-weight: 700;
+            }
+            #StatusError {
+                background-color: #7f1d1d;
+                color: #fecaca;
+                border: 1px solid #ef4444;
+                border-radius: 6px;
+                padding: 5px 8px;
+                font-size: 11px;
+                font-weight: 700;
+            }
+            QLineEdit, QComboBox {
+                background-color: #0f172a;
+                color: #f1f5f9;
+                border: 1px solid #334155;
+                border-radius: 6px;
+                padding: 5px 8px;
                 font-size: 12px;
+            }
+            QLineEdit:focus, QComboBox:focus {
+                border: 1px solid #38bdf8;
+            }
+            QLineEdit:disabled, QComboBox:disabled {
+                color: #64748b;
+                background-color: #0d1524;
+                border-color: #1e293b;
+            }
+            QComboBox QAbstractItemView {
+                background-color: #0f172a;
+                color: #f1f5f9;
+                border: 1px solid #334155;
+                selection-background-color: #1e3a5f;
+            }
+            #PrimaryButton {
+                background-color: #16a34a;
+                color: #ffffff;
+                border: 1px solid #22c55e;
+                border-radius: 6px;
+                padding: 5px 12px;
+                font-size: 12px;
+                font-weight: 600;
+            }
+            #PrimaryButton:hover {
+                background-color: #15803d;
+            }
+            #StopButton {
+                background-color: #334155;
+                color: #f8fafc;
+                border: 1px solid #475569;
+                border-radius: 6px;
+                padding: 5px 12px;
+                font-size: 12px;
+                font-weight: 600;
+            }
+            #StopButton:hover {
+                background-color: #475569;
+            }
+            #SecondaryButton {
+                background-color: #1e293b;
+                color: #e2e8f0;
+                border: 1px solid #334155;
+                border-radius: 6px;
+                padding: 5px 12px;
+                font-size: 12px;
+                font-weight: 500;
+            }
+            #SecondaryButton:hover {
+                background-color: #273449;
+                border-color: #475569;
+            }
+            #SecondaryButton:disabled {
+                color: #475569;
+                background-color: #131c2b;
+                border-color: #1e293b;
+            }
+            #DangerGhostButton {
+                background-color: transparent;
+                color: #fca5a5;
+                border: 1px solid #4c2329;
+                border-radius: 6px;
+                padding: 5px 10px;
+                font-size: 12px;
+            }
+            #DangerGhostButton:hover {
+                background-color: #7f1d1d;
+                color: #ffffff;
+                border-color: #ef4444;
+            }
+            #GhostButton {
+                background-color: transparent;
+                color: #94a3b8;
+                border: 1px solid transparent;
+                border-radius: 6px;
+                padding: 3px 8px;
+                font-size: 11px;
+            }
+            #GhostButton:hover {
+                color: #f1f5f9;
+                background-color: #1e293b;
+            }
+            #LogConsole {
+                background-color: #090e1a;
+                color: #cbd5e1;
+                border: 1px solid #1e293b;
+                border-radius: 6px;
+                font-family: monospace;
+                font-size: 11px;
+                padding: 4px;
             }
             #PermBanner {
-                background: #78350f;
+                background-color: #451a03;
                 color: #fef3c7;
                 border: 1px solid #d97706;
-                border-radius: 6px;
-                padding: 8px 10px;
+                border-radius: 8px;
+                padding: 8px 12px;
                 font-size: 12px;
             }
-            #PlayerRow {
-                border: 1px solid palette(mid);
-                border-radius: 8px;
+            QSplitter::handle {
+                background-color: transparent;
+            }
+            QScrollBar:vertical {
+                background: transparent;
+                width: 8px;
+            }
+            QScrollBar::handle:vertical {
+                background: #2c3e58;
+                border-radius: 4px;
+                min-height: 24px;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0;
             }
             """
         )
 
     def _append_log(self, msg: str) -> None:
-        self.log_view.appendPlainText(msg)
+        stamp = datetime.now().strftime("%H:%M:%S")
+        self.log_view.appendPlainText(f"[{stamp}] {msg}")
+
+    def _update_summary(self) -> None:
+        avail_count = len(self._device_cards)
+        player_count = len(self._player_cards)
+        self.summary_pill.setText(f"{avail_count} available  •  {player_count} player{'s' if player_count != 1 else ''}")
 
     def _check_permissions(self, denied_events: list[str]) -> None:
         uinput_ok = os.access("/dev/uinput", os.R_OK | os.W_OK)
@@ -589,94 +999,78 @@ class MainWindow(QMainWindow):
         else:
             self.perm_banner.setVisible(False)
 
-    def _sync_monitor_paths(self) -> None:
-        paths = [k.path for k in self._keyboards if k.path not in self._running_paths]
-        self._monitor.set_paths(paths)
+    def _rebuild_available_list(self) -> None:
+        # Clear existing device cards.
+        for card in list(self._device_cards.values()):
+            self.avail_list_layout.removeWidget(card)
+            card.deleteLater()
+        self._device_cards.clear()
 
-    def refresh_keyboards(self) -> None:
+        available = [d for d in self._all_devices if d.path not in self._assigned_paths]
+        for dev in available:
+            card = DeviceCardWidget(dev, self)
+            card.add_requested.connect(self._add_device_as_player)
+            self._device_cards[dev.path] = card
+            self.avail_list_layout.insertWidget(self.avail_list_layout.count() - 1, card)
+
+        if not available:
+            if self._all_devices:
+                self.empty_avail_lbl.setText("All detected devices are assigned to players.")
+            else:
+                self.empty_avail_lbl.setText("No unassigned devices found. Plug in a device or click Refresh.")
+            self.empty_avail_lbl.setVisible(True)
+        else:
+            self.empty_avail_lbl.setVisible(False)
+
+        self._monitor.set_paths([d.path for d in available if d.path not in self._running_paths])
+        self._update_summary()
+
+    def refresh_devices(self) -> None:
         devices, denied = list_input_devices()
-        self._keyboards = devices
-        self._row_by_path.clear()
+        self._all_devices = devices
         self._check_permissions(denied)
-
-        self.kbd_table.setRowCount(len(devices))
-        for row, dev in enumerate(devices):
-            self._row_by_path[dev.path] = row
-            act_item = QTableWidgetItem("Idle")
-            act_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            type_label = "Controller" if dev.kind == "gamepad" else "Keyboard"
-            type_item = QTableWidgetItem(type_label)
-            type_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.kbd_table.setItem(row, 0, act_item)
-            self.kbd_table.setItem(row, 1, type_item)
-            self.kbd_table.setItem(row, 2, QTableWidgetItem(dev.name))
-            self.kbd_table.setItem(row, 3, QTableWidgetItem(dev.path))
-            self.kbd_table.setItem(row, 4, QTableWidgetItem(dev.by_id or "—"))
+        self._rebuild_available_list()
 
         kbd_count = sum(1 for d in devices if d.kind == "keyboard")
         pad_count = sum(1 for d in devices if d.kind == "gamepad")
-        self._sync_monitor_paths()
         self._append_log(f"Detected {kbd_count} keyboard(s) and {pad_count} controller(s).")
 
-    def _on_key_activity(self, path: str, key_label: str) -> None:
-        row = self._row_by_path.get(path)
-        if row is None:
+    def _on_device_activity(self, path: str, label: str) -> None:
+        card = self._device_cards.get(path)
+        if card is None:
             return
         self._last_hit[path] = time.monotonic()
-        act_item = self.kbd_table.item(row, 0)
-        if act_item is not None:
-            act_item.setText(f"● {key_label}")
-        self._paint_row(row, active=True)
-
-    def _paint_row(self, row: int, active: bool) -> None:
-        bg = QColor("#15803d") if active else QColor(0, 0, 0, 0)
-        fg = QColor("#ecfdf5") if active else QColor()
-        for col in range(self.kbd_table.columnCount()):
-            item = self.kbd_table.item(row, col)
-            if item is None:
-                continue
-            item.setBackground(bg)
-            if active:
-                item.setForeground(fg)
-            else:
-                item.setData(Qt.ItemDataRole.ForegroundRole, None)
+        card.set_activity(label)
 
     def _update_highlights(self) -> None:
         now = time.monotonic()
-        expired: list[str] = []
-        for path, ts in self._last_hit.items():
-            if (now - ts) * 1000 >= HIGHLIGHT_MS:
-                expired.append(path)
+        expired = [path for path, ts in self._last_hit.items() if (now - ts) * 1000 >= HIGHLIGHT_MS]
         for path in expired:
             self._last_hit.pop(path, None)
-            row = self._row_by_path.get(path)
-            if row is not None:
-                act_item = self.kbd_table.item(row, 0)
-                if act_item is not None:
-                    act_item.setText("Idle")
-                self._paint_row(row, active=False)
+            card = self._device_cards.get(path)
+            if card is not None:
+                card.set_activity(None)
 
-    def _add_selected_keyboard(self) -> None:
-        row = self.kbd_table.currentRow()
-        if row < 0 or row >= len(self._keyboards):
-            QMessageBox.information(self, "No Device Selected", "Select a keyboard or controller from the list first.")
+    def _add_device_as_player(self, dev: DeviceInfo) -> None:
+        if dev.path in self._assigned_paths:
             return
-        dev = self._keyboards[row]
-        if any(p.kbd.path == dev.path for p in self._player_rows):
-            self._append_log(f"Device {dev.path} is already added as a player.")
-            return
+        self._assigned_paths.add(dev.path)
+        self._last_hit.pop(dev.path, None)
 
-        default_name = f"Virtual X360 P{self._next_player_num}"
+        slot_num = self._next_player_num
         self._next_player_num += 1
+        default_name = f"Virtual X360 P{slot_num}"
 
-        player = PlayerRowWidget(dev, default_name=default_name, default_profile="x360", parent=self)
+        player = PlayerCardWidget(dev, slot_num=slot_num, default_name=default_name, default_profile="x360", parent=self)
         player.running_changed.connect(self._on_player_running_changed)
         player.remove_requested.connect(self._on_remove_player)
         player.log_message.connect(self._append_log)
 
-        self._player_rows.append(player)
+        self._player_cards.append(player)
         self.empty_players_lbl.setVisible(False)
         self.players_list_layout.insertWidget(self.players_list_layout.count() - 1, player)
+
+        self._rebuild_available_list()
         self._append_log(f"Added {default_name} using {dev.name} ({dev.path}).")
 
     def _on_player_running_changed(self, path: str, is_running: bool) -> None:
@@ -684,21 +1078,28 @@ class MainWindow(QMainWindow):
             self._running_paths.add(path)
         else:
             self._running_paths.discard(path)
-        self._sync_monitor_paths()
+        avail_paths = [d.path for d in self._all_devices if d.path not in self._assigned_paths and d.path not in self._running_paths]
+        self._monitor.set_paths(avail_paths)
 
-    def _on_remove_player(self, player: PlayerRowWidget) -> None:
-        if player in self._player_rows:
-            self._player_rows.remove(player)
+    def _on_remove_player(self, player: PlayerCardWidget) -> None:
+        if player in self._player_cards:
+            self._player_cards.remove(player)
         self.players_list_layout.removeWidget(player)
+        dev_path = player.dev.path
+        dev_name = player.dev.name
         player.deleteLater()
-        self._running_paths.discard(player.kbd.path)
-        self._sync_monitor_paths()
-        if not self._player_rows:
+
+        self._assigned_paths.discard(dev_path)
+        self._running_paths.discard(dev_path)
+        if not self._player_cards:
             self.empty_players_lbl.setVisible(True)
+
+        self._rebuild_available_list()
+        self._append_log(f"Removed {dev_name} ({dev_path}) — returned to Available Devices.")
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._fade_timer.stop()
-        for player in list(self._player_rows):
+        for player in list(self._player_cards):
             player.stop(wait=True)
         self._monitor.stop()
         self._monitor.wait(2000)
