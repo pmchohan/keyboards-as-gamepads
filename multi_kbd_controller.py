@@ -24,6 +24,10 @@ ACTION_SPECS: dict[str, tuple[int, int, int]] = {
     "down": (e.EV_ABS, e.ABS_HAT0Y, 1),
     "left": (e.EV_ABS, e.ABS_HAT0X, -1),
     "right": (e.EV_ABS, e.ABS_HAT0X, 1),
+    "rs_up": (e.EV_ABS, e.ABS_RY, -1),
+    "rs_down": (e.EV_ABS, e.ABS_RY, 1),
+    "rs_left": (e.EV_ABS, e.ABS_RX, -1),
+    "rs_right": (e.EV_ABS, e.ABS_RX, 1),
     "north": (e.EV_KEY, e.BTN_NORTH, 1),
     "east": (e.EV_KEY, e.BTN_EAST, 1),
     "west": (e.EV_KEY, e.BTN_WEST, 1),
@@ -37,12 +41,17 @@ ACTION_SPECS: dict[str, tuple[int, int, int]] = {
 }
 
 DIRECTION_ACTIONS = ("up", "down", "left", "right")
+RIGHT_STICK_ACTIONS = ("rs_up", "rs_down", "rs_left", "rs_right")
 
 DEFAULT_BINDINGS: dict[str, str] = {
     "up": "KEY_W",
     "down": "KEY_S",
     "left": "KEY_A",
     "right": "KEY_D",
+    "rs_up": "KEY_UP",
+    "rs_down": "KEY_DOWN",
+    "rs_left": "KEY_LEFT",
+    "rs_right": "KEY_RIGHT",
     "north": "KEY_U",
     "east": "KEY_I",
     "west": "KEY_J",
@@ -118,12 +127,15 @@ def format_key_name(key_name: str | None) -> str:
     return key_name
 
 
-def build_keymap(bindings: dict[str, str] | None = None) -> tuple[dict[int, tuple[int, int, int]], dict[str, int]]:
+def build_keymap(
+    bindings: dict[str, str] | None = None,
+) -> tuple[dict[int, tuple[int, int, int]], dict[str, int], dict[str, int]]:
     merged = dict(DEFAULT_BINDINGS)
     if bindings:
         merged.update(bindings)
     keymap: dict[int, tuple[int, int, int]] = {}
     dir_codes: dict[str, int] = {}
+    rs_codes: dict[str, int] = {}
     for action, spec in ACTION_SPECS.items():
         code = key_code_from_name(merged.get(action))
         if code is None:
@@ -131,7 +143,9 @@ def build_keymap(bindings: dict[str, str] | None = None) -> tuple[dict[int, tupl
         keymap[code] = spec
         if action in DIRECTION_ACTIONS:
             dir_codes[action] = code
-    return keymap, dir_codes
+        elif action in RIGHT_STICK_ACTIONS:
+            rs_codes[action] = code
+    return keymap, dir_codes, rs_codes
 
 
 def parse_toggle_keys(toggle_names: list[str] | None = None) -> set[int]:
@@ -421,6 +435,24 @@ def update_directions(
     ui.syn()
 
 
+def update_right_stick(
+    ui: UInput,
+    pressed_keys: set[int],
+    profile_cfg: dict,
+    rs_codes: dict[str, int],
+) -> None:
+    left_code = rs_codes.get("rs_left", -1)
+    right_code = rs_codes.get("rs_right", -1)
+    up_code = rs_codes.get("rs_up", -1)
+    down_code = rs_codes.get("rs_down", -1)
+    rx = int(right_code in pressed_keys) - int(left_code in pressed_keys)
+    ry = int(down_code in pressed_keys) - int(up_code in pressed_keys)
+    stick_min, stick_center, stick_max = profile_cfg["stick_range"]
+    ui.write(e.EV_ABS, e.ABS_RX, stick_min if rx < 0 else (stick_max if rx > 0 else stick_center))
+    ui.write(e.EV_ABS, e.ABS_RY, stick_min if ry < 0 else (stick_max if ry > 0 else stick_center))
+    ui.syn()
+
+
 class ControllerWorker:
     """Runs one keyboard -> virtual gamepad + passthrough loop until stopped."""
 
@@ -442,8 +474,9 @@ class ControllerWorker:
         self.profile_cfg = PROFILES[profile]
         self._on_status = on_status
         self._on_log = on_log
-        self._keymap, self._dir_codes = build_keymap(bindings)
+        self._keymap, self._dir_codes, self._rs_codes = build_keymap(bindings)
         self._dir_key_set = set(self._dir_codes.values())
+        self._rs_key_set = set(self._rs_codes.values())
         self._toggle_names = list(DEFAULT_TOGGLE_KEYS if toggle_keys is None else toggle_keys)
         self._toggle_codes = parse_toggle_keys(self._toggle_names)
         self._stop_event = threading.Event()
@@ -587,6 +620,8 @@ class ControllerWorker:
 
                             if event.code in self._dir_key_set:
                                 update_directions(gamepad_ui, gamepad_pressed, self.profile_cfg, self._dir_codes)
+                            elif event.code in self._rs_key_set:
+                                update_right_stick(gamepad_ui, gamepad_pressed, self.profile_cfg, self._rs_codes)
                             else:
                                 ev_type, ev_code, val = self._keymap[event.code]
                                 pressed = event.value == 1

@@ -332,7 +332,7 @@ class PlayerCardWidget(QFrame):
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(10)
+        layout.setSpacing(8)
 
         # Player number pill
         slot_pill = QLabel(f"P{slot_num}")
@@ -346,68 +346,77 @@ class PlayerCardWidget(QFrame):
         info_col.setSpacing(3)
         self.name_edit = QLineEdit(default_name)
         self.name_edit.setPlaceholderText("Virtual controller name")
-        self.name_edit.setMaximumWidth(280)
+        self.name_edit.setFixedHeight(28)
+        self.name_edit.setMaximumWidth(260)
         self.name_edit.setMinimumWidth(160)
         kind_tag = "Controller" if self.is_gamepad else "Keyboard"
         sub_lbl = QLabel(f"{kind_tag}  •  {dev.name}  ({dev.path})")
         sub_lbl.setObjectName("DeviceSub")
         info_col.addWidget(self.name_edit)
         info_col.addWidget(sub_lbl)
-        layout.addLayout(info_col, stretch=1)
+        layout.addLayout(info_col)
+        layout.addStretch(1)
+
+        # Right: uniformly aligned controls (all 32px tall)
+        controls = QHBoxLayout()
+        controls.setSpacing(8)
+        controls.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
         # Profile selector
         self.profile_combo = QComboBox()
-        self.profile_combo.setFixedWidth(96)
+        self.profile_combo.setFixedSize(96, 32)
         for prof in PROFILES:
             self.profile_combo.addItem(prof, prof)
         idx = self.profile_combo.findData(default_profile)
         if idx >= 0:
             self.profile_combo.setCurrentIndex(idx)
         self.profile_combo.setToolTip(
-            "x360: Xbox 360 (045e:028e), best for Blur & XInput games\n"
-            "tekken: Xbox 360 (D-pad only for keyboards)\n"
+            "x360: Xbox 360 (045e:028e), WASD = D-pad + Left Stick\n"
+            "tekken: Xbox 360 (045e:028e), WASD = D-pad only\n"
             "sony: DualShock 4 v2 (054c:09cc)"
         )
-        layout.addWidget(self.profile_combo)
+        controls.addWidget(self.profile_combo)
 
         # Status pill
         self.status_badge = QLabel("STOPPED")
         self.status_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.status_badge.setFixedWidth(106)
+        self.status_badge.setFixedSize(104, 32)
         self.status_badge.setObjectName("StatusStopped")
-        layout.addWidget(self.status_badge)
+        controls.addWidget(self.status_badge)
 
         # Configure button mapping (keyboard only)
         self.map_btn = QPushButton("Map Keys")
         self.map_btn.setObjectName("SecondaryButton")
-        self.map_btn.setFixedWidth(88)
+        self.map_btn.setFixedSize(88, 32)
         self.map_btn.setVisible(not self.is_gamepad)
         self.map_btn.clicked.connect(self._on_open_mapping)
-        layout.addWidget(self.map_btn)
+        controls.addWidget(self.map_btn)
 
         # Toggle Gamepad / Passthrough (keyboard only)
         self.mode_btn = QPushButton("Passthrough")
         self.mode_btn.setObjectName("SecondaryButton")
-        self.mode_btn.setFixedWidth(116)
+        self.mode_btn.setFixedSize(108, 32)
         self.mode_btn.setVisible(not self.is_gamepad)
         self.mode_btn.clicked.connect(self._on_toggle_mode)
-        layout.addWidget(self.mode_btn)
+        controls.addWidget(self.mode_btn)
         self._update_mapping_tooltips()
 
         # Start / Stop button
         self.start_btn = QPushButton("Start")
-        self.start_btn.setFixedWidth(74)
+        self.start_btn.setFixedSize(74, 32)
         self.start_btn.setObjectName("PrimaryButton")
         self.start_btn.clicked.connect(self._on_start_stop)
-        layout.addWidget(self.start_btn)
+        controls.addWidget(self.start_btn)
 
         # Remove button
         self.remove_btn = QPushButton("Remove")
-        self.remove_btn.setFixedWidth(76)
+        self.remove_btn.setFixedSize(76, 32)
         self.remove_btn.setObjectName("DangerGhostButton")
         self.remove_btn.setToolTip("Remove from players and return device to Available Devices")
         self.remove_btn.clicked.connect(self._on_remove)
-        layout.addWidget(self.remove_btn)
+        controls.addWidget(self.remove_btn)
+
+        layout.addLayout(controls)
 
         self._apply_state("stopped")
 
@@ -911,11 +920,24 @@ class MainWindow(QMainWindow):
                 background-color: #0d1524;
                 border-color: #1e293b;
             }
+            QComboBox {
+                padding-right: 22px;
+            }
+            QComboBox::drop-down {
+                border: none;
+                width: 20px;
+            }
             QComboBox QAbstractItemView {
                 background-color: #0f172a;
                 color: #f1f5f9;
                 border: 1px solid #334155;
+                outline: 0px;
+                padding: 4px;
                 selection-background-color: #1e3a5f;
+                selection-color: #f8fafc;
+            }
+            QFrame QComboBox QAbstractItemView {
+                border-radius: 6px;
             }
             #PrimaryButton {
                 background-color: #16a34a;

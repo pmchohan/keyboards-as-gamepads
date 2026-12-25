@@ -33,30 +33,36 @@ class ControlRegion:
     accent: str
 
 
-# Layout coordinates live in a 680x360 virtual canvas and scale cleanly.
-CANVAS_W = 680.0
-CANVAS_H = 360.0
+# Layout coordinates live in a 760x440 virtual canvas with generous spacing
+# so every control sits cleanly inside the controller silhouette.
+CANVAS_W = 760.0
+CANVAS_H = 440.0
 
 CONTROL_REGIONS: tuple[ControlRegion, ...] = (
     # Triggers (top outer)
-    ControlRegion("lt", "LT / L2", QRectF(88, 16, 136, 40), "trigger", "#38bdf8"),
-    ControlRegion("rt", "RT / R2", QRectF(456, 16, 136, 40), "trigger", "#38bdf8"),
+    ControlRegion("lt", "LT / L2", QRectF(86, 14, 148, 38), "trigger", "#38bdf8"),
+    ControlRegion("rt", "RT / R2", QRectF(526, 14, 148, 38), "trigger", "#38bdf8"),
     # Bumpers (top inner)
-    ControlRegion("lb", "LB / L1", QRectF(88, 66, 136, 36), "pill", "#818cf8"),
-    ControlRegion("rb", "RB / R1", QRectF(456, 66, 136, 36), "pill", "#818cf8"),
-    # Center system buttons
-    ControlRegion("select", "Back\nShare", QRectF(252, 166, 76, 48), "pill", "#94a3b8"),
-    ControlRegion("start", "Start\nOpt", QRectF(352, 166, 76, 48), "pill", "#94a3b8"),
-    # D-pad (left cross)
-    ControlRegion("up", "▲", QRectF(146, 138, 52, 52), "dpad", "#cbd5e1"),
-    ControlRegion("down", "▼", QRectF(146, 238, 52, 52), "dpad", "#cbd5e1"),
-    ControlRegion("left", "◀", QRectF(94, 188, 52, 52), "dpad", "#cbd5e1"),
-    ControlRegion("right", "▶", QRectF(198, 188, 52, 52), "dpad", "#cbd5e1"),
-    # Face buttons (right diamond) with dual Xbox / PlayStation markings
-    ControlRegion("north", "Y / △", QRectF(478, 128, 62, 62), "circle", "#facc15"),
-    ControlRegion("west", "X / □", QRectF(416, 186, 62, 62), "circle", "#3b82f6"),
-    ControlRegion("east", "B / ○", QRectF(540, 186, 62, 62), "circle", "#ef4444"),
-    ControlRegion("south", "A / ✕", QRectF(478, 244, 62, 62), "circle", "#22c55e"),
+    ControlRegion("lb", "LB / L1", QRectF(86, 60, 148, 36), "pill", "#818cf8"),
+    ControlRegion("rb", "RB / R1", QRectF(526, 60, 148, 36), "pill", "#818cf8"),
+    # Center system buttons (inside center panel y=126..244)
+    ControlRegion("select", "Back / Share", QRectF(300, 152, 160, 38), "pill", "#94a3b8"),
+    ControlRegion("start", "Start / Opt", QRectF(300, 198, 160, 38), "pill", "#94a3b8"),
+    # D-pad (left cross, x=84..244)
+    ControlRegion("up", "▲", QRectF(138, 134, 52, 52), "dpad", "#cbd5e1"),
+    ControlRegion("down", "▼", QRectF(138, 238, 52, 52), "dpad", "#cbd5e1"),
+    ControlRegion("left", "◀", QRectF(84, 186, 52, 52), "dpad", "#cbd5e1"),
+    ControlRegion("right", "▶", QRectF(192, 186, 52, 52), "dpad", "#cbd5e1"),
+    # Face buttons (right diamond, x=502..686) with dual Xbox / PlayStation markings
+    ControlRegion("north", "Y / △", QRectF(564, 126, 60, 60), "circle", "#facc15"),
+    ControlRegion("west", "X / □", QRectF(502, 184, 60, 60), "circle", "#3b82f6"),
+    ControlRegion("east", "B / ○", QRectF(626, 184, 60, 60), "circle", "#ef4444"),
+    ControlRegion("south", "A / ✕", QRectF(564, 242, 60, 60), "circle", "#22c55e"),
+    # Right stick (cleanly inside the lower center bridge, y=260..398)
+    ControlRegion("rs_up", "▲", QRectF(357, 260, 46, 46), "dpad", "#a78bfa"),
+    ControlRegion("rs_down", "▼", QRectF(357, 352, 46, 46), "dpad", "#a78bfa"),
+    ControlRegion("rs_left", "◀", QRectF(311, 306, 46, 46), "dpad", "#a78bfa"),
+    ControlRegion("rs_right", "▶", QRectF(403, 306, 46, 46), "dpad", "#a78bfa"),
 )
 
 
@@ -199,36 +205,45 @@ class ControllerDiagramWidget(QWidget):
         painter.translate(ox, oy)
         painter.scale(scale, scale)
 
-        # Controller body silhouette
+        # Controller body silhouette (deep enough in the center to enclose RS cleanly)
         body = QPainterPath()
-        body.moveTo(140, 108)
-        body.lineTo(540, 108)
-        body.cubicTo(615, 108, 650, 190, 640, 278)
-        body.cubicTo(632, 336, 588, 352, 548, 334)
-        body.cubicTo(510, 316, 480, 294, 444, 286)
-        body.lineTo(236, 286)
-        body.cubicTo(200, 294, 170, 316, 132, 334)
-        body.cubicTo(92, 352, 48, 336, 40, 278)
-        body.cubicTo(30, 190, 65, 108, 140, 108)
+        body.moveTo(148, 108)
+        body.lineTo(612, 108)
+        body.cubicTo(695, 108, 736, 198, 722, 304)
+        body.cubicTo(712, 372, 662, 396, 616, 376)
+        body.cubicTo(570, 356, 534, 412, 492, 414)
+        body.lineTo(268, 414)
+        body.cubicTo(226, 412, 190, 356, 144, 376)
+        body.cubicTo(98, 396, 48, 372, 38, 304)
+        body.cubicTo(24, 198, 65, 108, 148, 108)
         body.closeSubpath()
 
         painter.setBrush(QColor("#162235"))
         painter.setPen(QPen(QColor("#334155"), 2.5))
         painter.drawPath(body)
 
-        # Subtle center bridge accent
-        painter.setPen(QPen(QColor("#1e3a5f"), 1.5))
-        painter.drawRoundedRect(QRectF(238, 122, 204, 114), 16, 16)
+        # Clean center panel framed between D-pad and face buttons
+        painter.setBrush(QColor("#111b2e"))
+        painter.setPen(QPen(QColor("#24344d"), 1.5))
+        painter.drawRoundedRect(QRectF(280, 124, 200, 122), 14, 14)
 
-        # Tiny Xbox / PlayStation legend inside top center
+        # Legend inside top center
         painter.setFont(QFont("Sans Serif", 9, QFont.Weight.DemiBold))
         painter.setPen(QColor("#64748b"))
-        painter.drawText(QRectF(240, 128, 200, 22), Qt.AlignmentFlag.AlignCenter, "XBOX / PLAYSTATION")
+        painter.drawText(QRectF(280, 128, 200, 22), Qt.AlignmentFlag.AlignCenter, "XBOX  /  PLAYSTATION")
 
         # D-pad center hub
         painter.setBrush(QColor("#0f172a"))
         painter.setPen(QPen(QColor("#24344d"), 1.5))
-        painter.drawRect(QRectF(146, 188, 52, 52))
+        painter.drawRect(QRectF(138, 186, 52, 52))
+
+        # Right stick center hub (RS label)
+        painter.setBrush(QColor("#0f172a"))
+        painter.setPen(QPen(QColor("#4c1d95"), 1.5))
+        painter.drawEllipse(QRectF(357, 306, 46, 46))
+        painter.setFont(QFont("Sans Serif", 9, QFont.Weight.Bold))
+        painter.setPen(QColor("#c4b5fd"))
+        painter.drawText(QRectF(357, 306, 46, 46), Qt.AlignmentFlag.AlignCenter, "RS")
 
         for region in CONTROL_REGIONS:
             self._draw_region(painter, region)
@@ -268,21 +283,21 @@ class ControllerDiagramWidget(QWidget):
 
         key_text = "..." if is_listening else format_key_name(self._bindings.get(region.action))
 
-        if region.shape in ("trigger", "pill") and "\n" not in region.label:
-            # Side-by-side label + bound key
-            left_rect = QRectF(r.x() + 8, r.y(), r.width() * 0.56 - 4, r.height())
-            right_rect = QRectF(r.x() + r.width() * 0.56, r.y(), r.width() * 0.44 - 6, r.height())
+        if region.shape in ("trigger", "pill"):
+            # Side-by-side label + bound key (zero vertical overflow!)
+            left_rect = QRectF(r.x() + 12, r.y(), r.width() * 0.58 - 8, r.height())
+            right_rect = QRectF(r.x() + r.width() * 0.58, r.y(), r.width() * 0.42 - 10, r.height())
             painter.setFont(QFont("Sans Serif", 9, QFont.Weight.Bold))
             painter.setPen(QColor("#e2e8f0"))
             painter.drawText(left_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, region.label)
             painter.setFont(QFont("Sans Serif", 10, QFont.Weight.ExtraBold))
             painter.setPen(QColor("#4ade80" if is_listening else "#38bdf8"))
-            painter.drawText(right_rect, Qt.AlignmentFlag.AlignCenter, key_text)
+            painter.drawText(right_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, key_text)
         else:
             # Stacked dual marking + bound key
-            top_rect = QRectF(r.x() + 2, r.y() + 5, r.width() - 4, r.height() * 0.52)
-            bot_rect = QRectF(r.x() + 2, r.y() + r.height() * 0.52, r.width() - 4, r.height() * 0.42)
-            label_font_size = 11 if region.shape == "dpad" else (9 if "\n" in region.label else 10)
+            top_rect = QRectF(r.x() + 2, r.y() + 6, r.width() - 4, r.height() * 0.46)
+            bot_rect = QRectF(r.x() + 2, r.y() + r.height() * 0.50, r.width() - 4, r.height() * 0.40)
+            label_font_size = 11 if region.shape == "dpad" else 10
             painter.setFont(QFont("Sans Serif", label_font_size, QFont.Weight.Bold))
             painter.setPen(QColor("#f1f5f9"))
             painter.drawText(top_rect, Qt.AlignmentFlag.AlignCenter, region.label)
@@ -303,7 +318,7 @@ class MappingDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"Button Mapping — {player_name}")
-        self.resize(720, 560)
+        self.resize(800, 560)
         self.setModal(True)
 
         self._bindings = dict(DEFAULT_BINDINGS)
@@ -319,22 +334,20 @@ class MappingDialog(QDialog):
         root.setSpacing(12)
 
         header = QLabel(f"Configure Controls — {player_name}")
-        header.setStyleSheet("font-size: 16px; font-weight: 700; color: #f8fafc;")
+        header.setObjectName("DialogTitle")
         sub = QLabel(
             "Click any button on the controller (or a toggle key below), then press the keyboard key you want. Press Esc to cancel."
         )
-        sub.setStyleSheet("font-size: 12px; color: #94a3b8;")
+        sub.setObjectName("DialogSub")
         sub.setWordWrap(True)
         root.addWidget(header)
         root.addWidget(sub)
 
         # 2D Controller Canvas Card
         canvas_card = QFrame()
-        canvas_card.setStyleSheet(
-            "background-color: #111b2e; border: 1px solid #223047; border-radius: 10px;"
-        )
+        canvas_card.setObjectName("CanvasCard")
         canvas_layout = QVBoxLayout(canvas_card)
-        canvas_layout.setContentsMargins(10, 10, 10, 10)
+        canvas_layout.setContentsMargins(12, 10, 12, 10)
         self.diagram = ControllerDiagramWidget(self._bindings, self)
         self.diagram.control_clicked.connect(self._start_listen_action)
         canvas_layout.addWidget(self.diagram)
@@ -343,36 +356,33 @@ class MappingDialog(QDialog):
         # Status prompt
         self.status_lbl = QLabel("Click a button to rebind.")
         self.status_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.status_lbl.setStyleSheet("font-size: 12px; color: #94a3b8;")
+        self.status_lbl.setObjectName("DialogSub")
         root.addWidget(self.status_lbl)
 
         # Connect / Disconnect Toggle Keys Card
         toggle_card = QFrame()
-        toggle_card.setStyleSheet(
-            "background-color: #111b2e; border: 1px solid #223047; border-radius: 10px;"
-        )
+        toggle_card.setObjectName("ToggleCard")
         toggle_layout = QHBoxLayout(toggle_card)
         toggle_layout.setContentsMargins(14, 10, 14, 10)
         toggle_layout.setSpacing(10)
 
         toggle_title = QLabel("Connect / Disconnect Keys:")
-        toggle_title.setStyleSheet("font-size: 12px; font-weight: 700; color: #f1f5f9;")
+        toggle_title.setObjectName("ToggleTitle")
         toggle_layout.addWidget(toggle_title)
 
         self.toggle_btns: list[QPushButton] = []
         for idx in range(2):
             btn = QPushButton()
-            btn.setMinimumWidth(116)
+            btn.setFixedHeight(32)
+            btn.setMinimumWidth(132)
             btn.clicked.connect(lambda _=False, i=idx: self._start_listen_toggle(i))
             self.toggle_btns.append(btn)
             toggle_layout.addWidget(btn)
 
             clear_btn = QPushButton("×")
-            clear_btn.setFixedWidth(28)
+            clear_btn.setFixedSize(32, 32)
             clear_btn.setToolTip(f"Clear Toggle Key {idx + 1}")
-            clear_btn.setStyleSheet(
-                "background:#1e293b; color:#94a3b8; border:1px solid #334155; border-radius:6px; padding:4px;"
-            )
+            clear_btn.setObjectName("ClearBtn")
             clear_btn.clicked.connect(lambda _=False, i=idx: self._clear_toggle(i))
             toggle_layout.addWidget(clear_btn)
 
@@ -381,30 +391,77 @@ class MappingDialog(QDialog):
 
         # Footer Buttons
         footer = QHBoxLayout()
+        footer.setSpacing(8)
         reset_btn = QPushButton("Reset Defaults")
-        reset_btn.setStyleSheet(
-            "background:#1e293b; color:#e2e8f0; border:1px solid #334155; border-radius:6px; padding:6px 14px;"
-        )
+        reset_btn.setFixedHeight(34)
+        reset_btn.setObjectName("DialogSecondaryBtn")
         reset_btn.clicked.connect(self._reset_defaults)
         footer.addWidget(reset_btn)
         footer.addStretch(1)
 
         cancel_btn = QPushButton("Cancel")
-        cancel_btn.setStyleSheet(
-            "background:#1e293b; color:#e2e8f0; border:1px solid #334155; border-radius:6px; padding:6px 14px;"
-        )
+        cancel_btn.setFixedHeight(34)
+        cancel_btn.setObjectName("DialogSecondaryBtn")
         cancel_btn.clicked.connect(self.reject)
         footer.addWidget(cancel_btn)
 
         save_btn = QPushButton("Save Bindings")
-        save_btn.setStyleSheet(
-            "background:#16a34a; color:#ffffff; border:1px solid #22c55e; border-radius:6px; padding:6px 16px; font-weight:600;"
-        )
+        save_btn.setFixedHeight(34)
+        save_btn.setObjectName("DialogPrimaryBtn")
         save_btn.clicked.connect(self.accept)
         footer.addWidget(save_btn)
         root.addLayout(footer)
 
-        self.setStyleSheet("QDialog { background-color: #0b1220; color: #e2e8f0; }")
+        self.setStyleSheet(
+            """
+            QDialog { background-color: #0b1220; color: #e2e8f0; }
+            QLabel { background: transparent; border: none; }
+            #DialogTitle { font-size: 16px; font-weight: 700; color: #f8fafc; }
+            #DialogSub { font-size: 12px; color: #94a3b8; }
+            #ToggleTitle { font-size: 12px; font-weight: 700; color: #f1f5f9; }
+            #CanvasCard, #ToggleCard {
+                background-color: #111b2e;
+                border: 1px solid #223047;
+                border-radius: 10px;
+            }
+            #ClearBtn {
+                background-color: #1e293b;
+                color: #94a3b8;
+                border: 1px solid #334155;
+                border-radius: 6px;
+                font-size: 14px;
+            }
+            #ClearBtn:hover {
+                background-color: #7f1d1d;
+                color: #ffffff;
+                border-color: #ef4444;
+            }
+            #DialogSecondaryBtn {
+                background-color: #1e293b;
+                color: #e2e8f0;
+                border: 1px solid #334155;
+                border-radius: 6px;
+                padding: 0 14px;
+                font-size: 12px;
+            }
+            #DialogSecondaryBtn:hover {
+                background-color: #273449;
+                border-color: #475569;
+            }
+            #DialogPrimaryBtn {
+                background-color: #16a34a;
+                color: #ffffff;
+                border: 1px solid #22c55e;
+                border-radius: 6px;
+                padding: 0 16px;
+                font-size: 12px;
+                font-weight: 600;
+            }
+            #DialogPrimaryBtn:hover {
+                background-color: #15803d;
+            }
+            """
+        )
         self._refresh_toggle_buttons()
 
     def result_bindings(self) -> tuple[dict[str, str], list[str]]:
