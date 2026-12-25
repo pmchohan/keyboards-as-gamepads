@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mapping_dialog import MappingDialog
 from multi_kbd_controller import (
     HAT,
     PROFILES,
@@ -40,7 +41,10 @@ from multi_kbd_controller import (
     ControllerWorker,
     DeviceInfo,
     GamepadBridgeWorker,
+    format_key_name,
     list_input_devices,
+    load_player_bindings,
+    save_player_bindings,
 )
 
 HIGHLIGHT_MS = 1200
@@ -192,17 +196,29 @@ class ControllerThread(QThread):
         dev_info: DeviceInfo,
         name: str,
         profile: str,
+        bindings: dict[str, str] | None = None,
+        toggle_keys: list[str] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        worker_cls = GamepadBridgeWorker if dev_info.kind == "gamepad" else ControllerWorker
-        self.worker = worker_cls(
-            dev_info.path,
-            name=name,
-            profile=profile,
-            on_status=lambda state, detail: self.status_changed.emit(state, detail),
-            on_log=lambda msg: self.log_message.emit(msg),
-        )
+        if dev_info.kind == "gamepad":
+            self.worker = GamepadBridgeWorker(
+                dev_info.path,
+                name=name,
+                profile=profile,
+                on_status=lambda state, detail: self.status_changed.emit(state, detail),
+                on_log=lambda msg: self.log_message.emit(msg),
+            )
+        else:
+            self.worker = ControllerWorker(
+                dev_info.path,
+                name=name,
+                profile=profile,
+                on_status=lambda state, detail: self.status_changed.emit(state, detail),
+                on_log=lambda msg: self.log_message.emit(msg),
+                bindings=bindings,
+                toggle_keys=toggle_keys,
+            )
 
     def run(self) -> None:
         self.worker.run()
@@ -307,6 +323,8 @@ class PlayerCardWidget(QFrame):
         super().__init__(parent)
         self.dev = dev
         self.is_gamepad = dev.kind == "gamepad"
+        self._config_key = dev.by_id or dev.name
+        self._bindings, self._toggle_keys = load_player_bindings(self._config_key)
         self._thread: ControllerThread | None = None
         self._state = "stopped"
 
@@ -359,17 +377,22 @@ class PlayerCardWidget(QFrame):
         self.status_badge.setObjectName("StatusStopped")
         layout.addWidget(self.status_badge)
 
+        # Configure button mapping (keyboard only)
+        self.map_btn = QPushButton("Map Keys")
+        self.map_btn.setObjectName("SecondaryButton")
+        self.map_btn.setFixedWidth(88)
+        self.map_btn.setVisible(not self.is_gamepad)
+        self.map_btn.clicked.connect(self._on_open_mapping)
+        layout.addWidget(self.map_btn)
+
         # Toggle Gamepad / Passthrough (keyboard only)
         self.mode_btn = QPushButton("Passthrough")
         self.mode_btn.setObjectName("SecondaryButton")
         self.mode_btn.setFixedWidth(116)
         self.mode_btn.setVisible(not self.is_gamepad)
-        self.mode_btn.setToolTip(
-            "Switch between Gamepad and Passthrough mode (same as F10/NumLock).\n"
-            "Keeps the virtual XInput slot reserved; click Stop to remove it."
-        )
         self.mode_btn.clicked.connect(self._on_toggle_mode)
         layout.addWidget(self.mode_btn)
+        self._update_mapping_tooltips()
 
         # Start / Stop button
         self.start_btn = QPushButton("Start")
@@ -404,18 +427,38 @@ class PlayerCardWidget(QFrame):
         self.start_btn.style().unpolish(self.start_btn)
         self.start_btn.style().polish(self.start_btn)
 
+    def _update_mapping_tooltips(self) -> None:
+        toggles = " / ".join(format_key_name(k) for k in self._toggle_keys if k) or "none"
+        self.mode_btn.setToolTip(
+            f"Switch between Gamepad and Passthrough mode (toggle keys: {toggles}).\n"
+            "Keeps the virtual XInput slot reserved; click Stop to remove it."
+        )
+        self.map_btn.setToolTip(f"Edit 2D controller keybindings & toggle keys ({toggles})")
+
+    def _on_open_mapping(self) -> None:
+        player_name = self.name_edit.text().strip() or self.dev.name
+        dlg = MappingDialog(player_name, self._bindings, self._toggle_keys, parent=self)
+        if dlg.exec():
+            self._bindings, self._toggle_keys = dlg.result_bindings()
+            save_player_bindings(self._config_key, self._bindings, self._toggle_keys)
+            self._update_mapping_tooltips()
+            toggles = " / ".join(format_key_name(k) for k in self._toggle_keys if k) or "none"
+            self.log_message.emit(f"[{player_name}] Saved button bindings (toggle keys: {toggles}).")
+
     def _apply_state(self, state: str, detail: str = "") -> None:
         self._state = state
         if state == "gamepad":
             self._set_badge_style("GAMEPAD", "StatusGamepad")
             self.mode_btn.setText("Passthrough")
             self.mode_btn.setEnabled(True)
+            self.map_btn.setEnabled(False)
             self._set_start_btn("Stop", "StopButton")
             self.name_edit.setEnabled(False)
             self.profile_combo.setEnabled(False)
         elif state == "bridged":
             self._set_badge_style("BRIDGED", "StatusBridged")
             self.mode_btn.setEnabled(False)
+            self.map_btn.setEnabled(False)
             self._set_start_btn("Stop", "StopButton")
             self.name_edit.setEnabled(False)
             self.profile_combo.setEnabled(False)
@@ -423,12 +466,14 @@ class PlayerCardWidget(QFrame):
             self._set_badge_style("PASSTHROUGH", "StatusPassthrough")
             self.mode_btn.setText("To Gamepad")
             self.mode_btn.setEnabled(True)
+            self.map_btn.setEnabled(False)
             self._set_start_btn("Stop", "StopButton")
             self.name_edit.setEnabled(False)
             self.profile_combo.setEnabled(False)
         elif state == "error":
             self._set_badge_style("ERROR", "StatusError", detail)
             self.mode_btn.setEnabled(False)
+            self.map_btn.setEnabled(not self.is_gamepad)
             self._set_start_btn("Start", "PrimaryButton")
             self.name_edit.setEnabled(True)
             self.profile_combo.setEnabled(True)
@@ -436,6 +481,7 @@ class PlayerCardWidget(QFrame):
             self._set_badge_style("STOPPED", "StatusStopped")
             self.mode_btn.setText("Passthrough")
             self.mode_btn.setEnabled(False)
+            self.map_btn.setEnabled(not self.is_gamepad)
             self._set_start_btn("Start", "PrimaryButton")
             self.name_edit.setEnabled(True)
             self.profile_combo.setEnabled(True)
@@ -447,7 +493,14 @@ class PlayerCardWidget(QFrame):
         profile = str(self.profile_combo.currentData())
 
         self.running_changed.emit(self.dev.path, True)
-        thread = ControllerThread(self.dev, name, profile, self)
+        thread = ControllerThread(
+            self.dev,
+            name,
+            profile,
+            bindings=self._bindings,
+            toggle_keys=self._toggle_keys,
+            parent=self,
+        )
         thread.status_changed.connect(self._on_status_changed)
         thread.log_message.connect(self.log_message.emit)
         thread.finished.connect(self._on_thread_finished)

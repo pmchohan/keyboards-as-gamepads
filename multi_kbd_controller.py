@@ -1,6 +1,7 @@
 import argparse
 from dataclasses import dataclass
 import errno
+import json
 from pathlib import Path
 import re
 import selectors
@@ -17,6 +18,46 @@ TOGGLE_COOLDOWN = 0.35
 STICKS = (e.ABS_X, e.ABS_Y, e.ABS_RX, e.ABS_RY)
 TRIGGERS = (e.ABS_Z, e.ABS_RZ)
 HAT = (e.ABS_HAT0X, e.ABS_HAT0Y)
+
+ACTION_SPECS: dict[str, tuple[int, int, int]] = {
+    "up": (e.EV_ABS, e.ABS_HAT0Y, -1),
+    "down": (e.EV_ABS, e.ABS_HAT0Y, 1),
+    "left": (e.EV_ABS, e.ABS_HAT0X, -1),
+    "right": (e.EV_ABS, e.ABS_HAT0X, 1),
+    "north": (e.EV_KEY, e.BTN_NORTH, 1),
+    "east": (e.EV_KEY, e.BTN_EAST, 1),
+    "west": (e.EV_KEY, e.BTN_WEST, 1),
+    "south": (e.EV_KEY, e.BTN_SOUTH, 1),
+    "lb": (e.EV_KEY, e.BTN_TL, 1),
+    "rb": (e.EV_KEY, e.BTN_TR, 1),
+    "lt": (e.EV_ABS, e.ABS_Z, 255),
+    "rt": (e.EV_ABS, e.ABS_RZ, 255),
+    "start": (e.EV_KEY, e.BTN_START, 1),
+    "select": (e.EV_KEY, e.BTN_SELECT, 1),
+}
+
+DIRECTION_ACTIONS = ("up", "down", "left", "right")
+
+DEFAULT_BINDINGS: dict[str, str] = {
+    "up": "KEY_W",
+    "down": "KEY_S",
+    "left": "KEY_A",
+    "right": "KEY_D",
+    "north": "KEY_U",
+    "east": "KEY_I",
+    "west": "KEY_J",
+    "south": "KEY_K",
+    "lb": "KEY_L",
+    "rb": "KEY_O",
+    "lt": "KEY_Q",
+    "rt": "KEY_E",
+    "start": "KEY_ENTER",
+    "select": "KEY_BACKSPACE",
+}
+
+DEFAULT_TOGGLE_KEYS: list[str] = ["KEY_F10", "KEY_NUMLOCK"]
+
+CONFIG_PATH = Path.home() / ".config" / "keyboards-as-gamepads" / "bindings.json"
 
 KEYMAP = {
     e.KEY_W: (e.EV_ABS, e.ABS_HAT0Y, -1),
@@ -36,6 +77,112 @@ KEYMAP = {
 }
 
 DIRECTION_KEYS = {e.KEY_W, e.KEY_S, e.KEY_A, e.KEY_D}
+
+
+def key_code_from_name(key_name: str | None) -> int | None:
+    if not key_name:
+        return None
+    code = e.ecodes.get(key_name)
+    if isinstance(code, int):
+        return code
+    return None
+
+
+def format_key_name(key_name: str | None) -> str:
+    if not key_name:
+        return "—"
+    pretty = {
+        "KEY_ENTER": "Enter",
+        "KEY_BACKSPACE": "Bksp",
+        "KEY_SPACE": "Space",
+        "KEY_TAB": "Tab",
+        "KEY_ESC": "Esc",
+        "KEY_NUMLOCK": "NumLock",
+        "KEY_CAPSLOCK": "Caps",
+        "KEY_SCROLLLOCK": "ScrLk",
+        "KEY_LEFTSHIFT": "LShift",
+        "KEY_RIGHTSHIFT": "RShift",
+        "KEY_LEFTCTRL": "LCtrl",
+        "KEY_RIGHTCTRL": "RCtrl",
+        "KEY_LEFTALT": "LAlt",
+        "KEY_RIGHTALT": "RAlt",
+        "KEY_UP": "↑",
+        "KEY_DOWN": "↓",
+        "KEY_LEFT": "←",
+        "KEY_RIGHT": "→",
+    }
+    if key_name in pretty:
+        return pretty[key_name]
+    if key_name.startswith("KEY_"):
+        return key_name[4:]
+    return key_name
+
+
+def build_keymap(bindings: dict[str, str] | None = None) -> tuple[dict[int, tuple[int, int, int]], dict[str, int]]:
+    merged = dict(DEFAULT_BINDINGS)
+    if bindings:
+        merged.update(bindings)
+    keymap: dict[int, tuple[int, int, int]] = {}
+    dir_codes: dict[str, int] = {}
+    for action, spec in ACTION_SPECS.items():
+        code = key_code_from_name(merged.get(action))
+        if code is None:
+            continue
+        keymap[code] = spec
+        if action in DIRECTION_ACTIONS:
+            dir_codes[action] = code
+    return keymap, dir_codes
+
+
+def parse_toggle_keys(toggle_names: list[str] | None = None) -> set[int]:
+    names = DEFAULT_TOGGLE_KEYS if toggle_names is None else toggle_names
+    codes: set[int] = set()
+    for name in names:
+        code = key_code_from_name(name)
+        if code is not None:
+            codes.add(code)
+    return codes
+
+
+def load_all_bindings() -> dict[str, dict]:
+    if not CONFIG_PATH.exists():
+        return {}
+    try:
+        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def load_player_bindings(config_key: str) -> tuple[dict[str, str], list[str]]:
+    data = load_all_bindings().get(config_key, {})
+    bindings = dict(DEFAULT_BINDINGS)
+    saved_bindings = data.get("bindings")
+    if isinstance(saved_bindings, dict):
+        for action, key_name in saved_bindings.items():
+            if action in ACTION_SPECS and isinstance(key_name, str):
+                bindings[action] = key_name
+    saved_toggles = data.get("toggle_keys")
+    if isinstance(saved_toggles, list) and len(saved_toggles) <= 2:
+        toggles = [k if isinstance(k, str) else "" for k in saved_toggles]
+        while len(toggles) < 2:
+            toggles.append("")
+    else:
+        toggles = list(DEFAULT_TOGGLE_KEYS)
+    return bindings, toggles
+
+
+def save_player_bindings(config_key: str, bindings: dict[str, str], toggle_keys: list[str]) -> None:
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    all_data = load_all_bindings()
+    toggles = [k for k in toggle_keys[:2]]
+    while len(toggles) < 2:
+        toggles.append("")
+    all_data[config_key] = {
+        "bindings": {a: bindings.get(a, DEFAULT_BINDINGS[a]) for a in ACTION_SPECS},
+        "toggle_keys": toggles,
+    }
+    CONFIG_PATH.write_text(json.dumps(all_data, indent=2) + "\n", encoding="utf-8")
 
 # Full Xbox 360 layout so Wine/Proton/SDL/XInput games (e.g. Blur) recognize
 # each virtual device as a complete controller.
@@ -248,9 +395,21 @@ def release_passthrough(ui: UInput, pressed_keys: set[int]) -> None:
     ui.syn()
 
 
-def update_directions(ui: UInput, pressed_keys: set[int], profile_cfg: dict) -> None:
-    hat_x = int(e.KEY_D in pressed_keys) - int(e.KEY_A in pressed_keys)
-    hat_y = int(e.KEY_S in pressed_keys) - int(e.KEY_W in pressed_keys)
+def update_directions(
+    ui: UInput,
+    pressed_keys: set[int],
+    profile_cfg: dict,
+    dir_codes: dict[str, int] | None = None,
+) -> None:
+    if dir_codes is None:
+        left_code, right_code, up_code, down_code = e.KEY_A, e.KEY_D, e.KEY_W, e.KEY_S
+    else:
+        left_code = dir_codes.get("left", -1)
+        right_code = dir_codes.get("right", -1)
+        up_code = dir_codes.get("up", -1)
+        down_code = dir_codes.get("down", -1)
+    hat_x = int(right_code in pressed_keys) - int(left_code in pressed_keys)
+    hat_y = int(down_code in pressed_keys) - int(up_code in pressed_keys)
     ui.write(e.EV_ABS, e.ABS_HAT0X, hat_x)
     ui.write(e.EV_ABS, e.ABS_HAT0Y, hat_y)
     if profile_cfg["mirror_stick"]:
@@ -272,6 +431,8 @@ class ControllerWorker:
         profile: str = "x360",
         on_status: Callable[[str, str], None] | None = None,
         on_log: Callable[[str], None] | None = None,
+        bindings: dict[str, str] | None = None,
+        toggle_keys: list[str] | None = None,
     ) -> None:
         if profile not in PROFILES:
             raise ValueError(f"Unknown profile: {profile}")
@@ -281,6 +442,10 @@ class ControllerWorker:
         self.profile_cfg = PROFILES[profile]
         self._on_status = on_status
         self._on_log = on_log
+        self._keymap, self._dir_codes = build_keymap(bindings)
+        self._dir_key_set = set(self._dir_codes.values())
+        self._toggle_names = list(DEFAULT_TOGGLE_KEYS if toggle_keys is None else toggle_keys)
+        self._toggle_codes = parse_toggle_keys(self._toggle_names)
         self._stop_event = threading.Event()
         self._mode_lock = threading.Lock()
         self._pending_mode: bool | None = None
@@ -364,8 +529,9 @@ class ControllerWorker:
             self.gamepad_mode = True
             release_gamepad(gamepad_ui, self.profile_cfg)
             self._status("gamepad", self.profile)
+            toggle_labels = " / ".join(format_key_name(k) for k in self._toggle_names if k) or "none"
             self._log(f"[{self.name}] CONNECTED (gamepad, profile={self.profile})")
-            self._log("Press F10 or NumLock on this keyboard to toggle gamepad/passthrough.")
+            self._log(f"Press {toggle_labels} on this keyboard to toggle gamepad/passthrough.")
 
             with selectors.DefaultSelector() as selector:
                 selector.register(dev, selectors.EVENT_READ)
@@ -395,7 +561,7 @@ class ControllerWorker:
                         if event.type != e.EV_KEY:
                             continue
 
-                        if event.code in TOGGLE_KEYS:
+                        if event.code in self._toggle_codes:
                             if event.value == 1:
                                 now = time.monotonic()
                                 if now - last_toggle < TOGGLE_COOLDOWN:
@@ -411,7 +577,7 @@ class ControllerWorker:
                             continue
 
                         if self.gamepad_mode:
-                            if event.code not in KEYMAP or event.value == 2:
+                            if event.code not in self._keymap or event.value == 2:
                                 continue
 
                             if event.value == 1:
@@ -419,10 +585,10 @@ class ControllerWorker:
                             elif event.value == 0:
                                 gamepad_pressed.discard(event.code)
 
-                            if event.code in DIRECTION_KEYS:
-                                update_directions(gamepad_ui, gamepad_pressed, self.profile_cfg)
+                            if event.code in self._dir_key_set:
+                                update_directions(gamepad_ui, gamepad_pressed, self.profile_cfg, self._dir_codes)
                             else:
-                                ev_type, ev_code, val = KEYMAP[event.code]
+                                ev_type, ev_code, val = self._keymap[event.code]
                                 pressed = event.value == 1
                                 gamepad_ui.write(ev_type, ev_code, val if pressed else 0)
                                 if self.profile_cfg["digital_triggers"] and ev_code in TRIGGER_BUTTONS:
