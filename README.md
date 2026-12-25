@@ -1,0 +1,115 @@
+# Keyboards as Gamepads
+
+<p align="center">
+  <img src="./assets/icon.svg" alt="Keyboards as Gamepads Icon" width="120">
+</p>
+
+![Platform](https://img.shields.io/badge/Platform-Linux-FCC624?logo=linux&logoColor=black) ![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white) ![GUI](https://img.shields.io/badge/GUI-PySide6-41CD52?logo=qt&logoColor=white) ![Input](https://img.shields.io/badge/Input-evdev%20%2F%20uinput-blue)
+
+Turn multiple physical keyboards into separate virtual Xbox 360 or DualShock 4 gamepads on Linux for local multiplayer games—with live keyboard identification and leak-free passthrough toggling.
+
+<details>
+<summary>Table of Contents</summary>
+
+- [Quick Start](#quick-start)
+- [Features](#features)
+- [Usage](#usage)
+- [Profiles](#profiles)
+- [Key Mappings](#key-mappings)
+- [Project Structure](#project-structure)
+- [Requirements](#requirements)
+- [License](#license)
+
+</details>
+
+## Quick Start
+
+```bash
+git clone https://github.com/pmchohan/keyboards-as-gamepads.git
+cd keyboards-as-gamepads && ./install.sh
+keyboards-as-gamepads
+```
+
+> **Note:** After running `./install.sh`, **log out and back in** once so your user picks up the `input` group permission for `/dev/input/event*` and `/dev/uinput`.
+
+## Features
+
+- **Multi-player keyboards**: Run your internal keyboard and one or more external keyboards as independent virtual controllers.
+- **Live keyboard identification**: Press any key on a detected keyboard to light up its row in the GUI so you instantly know which device is which.
+- **Zero key-leak passthrough toggle**: Press `F10` or `NumLock` on a player's keyboard to switch between **Gamepad** and **Passthrough** mode without leaking `^[[21~` or triggering shortcuts.
+- **Controller profiles**: Choose `x360` (Blur / general Xbox 360 games), `tekken` (D-pad only), or `sony` (DualShock 4 v2).
+- **GUI & CLI**: Use the `PySide6` desktop app (also added to your app launcher) or run `multi_kbd_controller.py` directly from the terminal.
+- **Linux-only**: Uses the Linux `evdev` and `uinput` kernel interfaces.
+
+## Usage
+
+### Desktop App (GUI)
+
+Launch **Keyboards as Gamepads** from your application menu or run:
+
+```bash
+keyboards-as-gamepads
+```
+
+1. Press any key on each keyboard to see which row lights up.
+2. Double-click a keyboard (or click **Add as Player**) to create a player slot.
+3. Choose a profile (`x360`, `tekken`, or `sony`) and click **Start**.
+4. Press **`F10`** or **`NumLock`** on that keyboard (or click **To Passthrough / To Gamepad**) to switch modes anytime.
+
+### Command Line (CLI)
+
+```bash
+# Default (Xbox 360: D-pad + Left Stick, best for Blur)
+python3 multi_kbd_controller.py /dev/input/event24 "Virtual X360 P1"
+
+# Tekken (Xbox 360: D-pad only)
+python3 multi_kbd_controller.py --profile tekken /dev/input/event24 "Virtual X360 P1"
+
+# Sony DualShock 4 v2 (054c:09cc)
+python3 multi_kbd_controller.py --profile sony /dev/input/event24 "Virtual DS4 P1"
+```
+
+## Profiles
+
+| Profile | Emulated Device | USB ID | `WASD` Behavior | Triggers (`Q` / `E`) |
+| --- | --- | --- | --- | --- |
+| `x360` (default) | Xbox 360 Controller | `045e:028e` | D-pad + Left Stick (`-32768..32767`) | Analog `ABS_Z` / `ABS_RZ` |
+| `tekken` | Xbox 360 Controller | `045e:028e` | D-pad only | Analog `ABS_Z` / `ABS_RZ` |
+| `sony` | DualShock 4 v2 | `054c:09cc` | D-pad + Left Stick (`0..255`) | Analog + digital `BTN_TL2` / `BTN_TR2` |
+
+## Key Mappings
+
+| Keyboard Key | Gamepad Input | Description |
+| --- | --- | --- |
+| `W` / `A` / `S` / `D` | `ABS_HAT0Y` / `ABS_HAT0X` (+ Left Stick in `x360`/`sony`) | Up / Left / Down / Right |
+| `J` / `U` / `K` / `I` | `BTN_WEST` / `BTN_NORTH` / `BTN_SOUTH` / `BTN_EAST` | X / Y / A / B |
+| `L` / `O` | `BTN_TL` / `BTN_TR` | LB / RB (L1 / R1) |
+| `Q` / `E` | `ABS_Z` / `ABS_RZ` | LT / RT (L2 / R2) |
+| `Enter` / `Backspace` | `BTN_START` / `BTN_SELECT` | Start / Back |
+| `F10` / `NumLock` | Toggle | Switch Gamepad ↔ Passthrough |
+
+## Project Structure
+
+```text
+keyboards-as-gamepads/
+├── assets/
+│   └── icon.svg               # Scalable app & README icon
+├── install.sh                 # One-shot udev/group setup + launcher installer
+├── multi_kbd_controller.py    # Core evdev/uinput backend & CLI
+├── multi_kbd_gui.py           # PySide6 desktop app
+└── README.md
+```
+
+## Requirements
+
+- **Linux** with `uinput` kernel support
+- **Python 3.10+**
+- **Python packages**: `evdev` and `PySide6`
+
+```bash
+pip install evdev PySide6
+```
+
+## License
+
+No license file has been added yet. Please add a `LICENSE` file before distributing.
