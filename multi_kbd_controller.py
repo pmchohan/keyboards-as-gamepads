@@ -110,6 +110,30 @@ def make_phys(name: str) -> str:
 
 
 REQUIRED_KBD_KEYS = {e.KEY_A, e.KEY_D, e.KEY_S, e.KEY_W, e.KEY_ENTER, e.KEY_SPACE}
+GAMEPAD_DETECT_KEYS = {
+    e.BTN_SOUTH, e.BTN_EAST, e.BTN_NORTH, e.BTN_WEST,
+    e.BTN_GAMEPAD, e.BTN_JOYSTICK, e.BTN_TRIGGER_HAPPY1,
+}
+IGNORED_GAMEPAD_NAME_PARTS = ("motion sensors", "touchpad", "stylus")
+
+GAMEPAD_BUTTON_MAP = {
+    e.BTN_SOUTH: e.BTN_SOUTH,
+    e.BTN_EAST: e.BTN_EAST,
+    e.BTN_WEST: e.BTN_WEST,
+    e.BTN_NORTH: e.BTN_NORTH,
+    e.BTN_TL: e.BTN_TL,
+    e.BTN_TR: e.BTN_TR,
+    e.BTN_SELECT: e.BTN_SELECT,
+    e.BTN_START: e.BTN_START,
+    e.BTN_MODE: e.BTN_MODE,
+    e.BTN_THUMBL: e.BTN_THUMBL,
+    e.BTN_THUMBR: e.BTN_THUMBR,
+}
+
+DIGITAL_TRIGGER_TO_AXIS = {
+    e.BTN_TL2: e.ABS_Z,
+    e.BTN_TR2: e.ABS_RZ,
+}
 
 
 @dataclass(frozen=True)
@@ -118,10 +142,16 @@ class KeyboardInfo:
     name: str
     phys: str
     by_id: str | None = None
+    kind: str = "keyboard"  # "keyboard" | "gamepad"
+    vendor: int = 0
+    product: int = 0
 
 
-def list_keyboards() -> tuple[list[KeyboardInfo], list[str]]:
-    """Return (detected keyboards, permission-denied event paths)."""
+DeviceInfo = KeyboardInfo
+
+
+def list_input_devices() -> tuple[list[DeviceInfo], list[str]]:
+    """Return (detected keyboards and wired/wireless gamepads, permission-denied paths)."""
     by_id_map: dict[str, str] = {}
     by_id_dir = Path("/dev/input/by-id")
     if by_id_dir.exists():
@@ -133,12 +163,12 @@ def list_keyboards() -> tuple[list[KeyboardInfo], list[str]]:
                     target = str(link.resolve())
                 except OSError:
                     continue
-                if target not in by_id_map or "kbd" in link.name:
+                if target not in by_id_map or "kbd" in link.name or "joystick" in link.name:
                     by_id_map[target] = link.name
         except PermissionError:
             pass
 
-    keyboards: list[KeyboardInfo] = []
+    devices: list[DeviceInfo] = []
     denied: list[str] = []
     event_paths = sorted(
         Path("/dev/input").glob("event*"),
@@ -159,22 +189,43 @@ def list_keyboards() -> tuple[list[KeyboardInfo], list[str]]:
             phys = dev.phys or ""
             if phys.startswith("multi-kbd/"):
                 continue
+            name = dev.name or path_obj.name
             caps = dev.capabilities(absinfo=False)
             keys = set(caps.get(e.EV_KEY, ()))
-            if not REQUIRED_KBD_KEYS.issubset(keys):
+
+            kind: str | None = None
+            if REQUIRED_KBD_KEYS.issubset(keys):
+                kind = "keyboard"
+            elif (
+                (keys & GAMEPAD_DETECT_KEYS)
+                and not any(part in name.lower() for part in IGNORED_GAMEPAD_NAME_PARTS)
+            ):
+                kind = "gamepad"
+
+            if kind is None:
                 continue
-            keyboards.append(
-                KeyboardInfo(
+
+            devices.append(
+                DeviceInfo(
                     path=path,
-                    name=dev.name or path_obj.name,
+                    name=name,
                     phys=phys,
                     by_id=by_id_map.get(path),
+                    kind=kind,
+                    vendor=dev.info.vendor,
+                    product=dev.info.product,
                 )
             )
         finally:
             dev.close()
 
-    return keyboards, denied
+    return devices, denied
+
+
+def list_keyboards() -> tuple[list[KeyboardInfo], list[str]]:
+    """Return (detected keyboards only, permission-denied event paths)."""
+    devices, denied = list_input_devices()
+    return [d for d in devices if d.kind == "keyboard"], denied
 
 
 def release_gamepad(ui: UInput, profile_cfg: dict) -> None:
@@ -416,6 +467,199 @@ class ControllerWorker:
                 gamepad_ui.close()
             if passthrough_ui is not None:
                 passthrough_ui.close()
+            if dev is not None:
+                dev.close()
+            self._status("stopped", "")
+
+
+def _scale_axis(value: int, src_min: int, src_max: int, dst_min: int, dst_max: int) -> int:
+    if src_max == src_min:
+        return (dst_min + dst_max) // 2
+    # Preserve exact center for 0..255 unsigned axes mapped to -32768..32767.
+    if src_min == 0 and src_max == 255 and dst_min == -32768 and dst_max == 32767:
+        return (value - 128) * 256 if value < 128 else (value - 128) * 32767 // 127
+    if src_min == -32768 and src_max == 32767 and dst_min == 0 and dst_max == 255:
+        return 128 if value == 0 else max(0, min(255, int(round((value + 32768) * 255 / 65535))))
+    ratio = (value - src_min) / (src_max - src_min)
+    ratio = max(0.0, min(1.0, ratio))
+    return int(round(dst_min + ratio * (dst_max - dst_min)))
+
+
+class GamepadBridgeWorker:
+    """Bridges any physical wired/wireless gamepad to a virtual X360 or DS4 pad."""
+
+    def __init__(
+        self,
+        dev_path: str,
+        name: str,
+        profile: str = "x360",
+        on_status: Callable[[str, str], None] | None = None,
+        on_log: Callable[[str], None] | None = None,
+    ) -> None:
+        if profile not in PROFILES:
+            raise ValueError(f"Unknown profile: {profile}")
+        self.dev_path = dev_path
+        self.name = name
+        self.profile = profile
+        self.profile_cfg = PROFILES[profile]
+        self._on_status = on_status
+        self._on_log = on_log
+        self._stop_event = threading.Event()
+        self.gamepad_mode = True
+
+    def _log(self, msg: str) -> None:
+        if self._on_log is not None:
+            self._on_log(msg)
+        else:
+            print(msg)
+
+    def _status(self, state: str, detail: str = "") -> None:
+        if self._on_status is not None:
+            self._on_status(state, detail)
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def toggle_mode(self) -> None:
+        # Real gamepads are stopped to ungrab cleanly instead of double-emitting.
+        pass
+
+    def _map_axis(self, axis: int, value: int, src_ranges: dict[int, tuple[int, int]]) -> int:
+        src_min, src_max = src_ranges.get(axis, (0, 255))
+        if axis in STICKS:
+            dst_min, _, dst_max = self.profile_cfg["stick_range"]
+            return _scale_axis(value, src_min, src_max, dst_min, dst_max)
+        if axis in TRIGGERS:
+            return _scale_axis(value, src_min, src_max, 0, 255)
+        if axis in HAT:
+            if value < 0:
+                return -1
+            if value > 0:
+                return 1
+            return 0
+        return value
+
+    def _sync_state(
+        self,
+        dev: evdev.InputDevice,
+        virtual: UInput,
+        src_ranges: dict[int, tuple[int, int]],
+        has_analog_triggers: bool,
+    ) -> None:
+        active = set(dev.active_keys())
+        for src_code, dst_code in GAMEPAD_BUTTON_MAP.items():
+            virtual.write(e.EV_KEY, dst_code, int(src_code in active))
+
+        for axis in STICKS + TRIGGERS + HAT:
+            if axis in src_ranges:
+                try:
+                    raw = dev.absinfo(axis).value
+                except OSError:
+                    continue
+                mapped = self._map_axis(axis, raw, src_ranges)
+                virtual.write(e.EV_ABS, axis, mapped)
+                if self.profile_cfg["digital_triggers"] and axis in TRIGGER_BUTTONS:
+                    virtual.write(e.EV_KEY, TRIGGER_BUTTONS[axis], int(mapped > 10))
+            elif axis in STICKS:
+                virtual.write(e.EV_ABS, axis, self.profile_cfg["stick_range"][1])
+            else:
+                virtual.write(e.EV_ABS, axis, 0)
+
+        if not has_analog_triggers:
+            for btn_code, trig_axis in DIGITAL_TRIGGER_TO_AXIS.items():
+                pressed = int(btn_code in active)
+                virtual.write(e.EV_ABS, trig_axis, 255 if pressed else 0)
+                if self.profile_cfg["digital_triggers"]:
+                    virtual.write(e.EV_KEY, btn_code, pressed)
+
+        virtual.syn()
+
+    def run(self) -> None:
+        dev = None
+        virtual = None
+        is_grabbed = False
+        phys_base = make_phys(self.name)
+
+        try:
+            dev = evdev.InputDevice(self.dev_path)
+            abs_caps = dev.capabilities(absinfo=True).get(e.EV_ABS, ())
+            src_ranges: dict[int, tuple[int, int]] = {}
+            for axis, info in abs_caps:
+                if axis in STICKS + TRIGGERS + HAT:
+                    src_ranges[axis] = (info.min, info.max)
+            has_analog_triggers = e.ABS_Z in src_ranges or e.ABS_RZ in src_ranges
+
+            virtual = UInput(
+                self.profile_cfg["cap"],
+                name=self.name,
+                vendor=self.profile_cfg["vendor"],
+                product=self.profile_cfg["product"],
+                version=self.profile_cfg["version"],
+                phys=phys_base,
+            )
+
+            dev.grab()
+            is_grabbed = True
+            self._sync_state(dev, virtual, src_ranges, has_analog_triggers)
+            self._status("bridged", self.profile)
+            self._log(f"[{self.name}] BRIDGED ({dev.name} -> profile={self.profile})")
+
+            with selectors.DefaultSelector() as selector:
+                selector.register(dev, selectors.EVENT_READ)
+                while not self._stop_event.is_set():
+                    ready = selector.select(timeout=0.1)
+                    if not ready:
+                        continue
+
+                    try:
+                        events = dev.read()
+                    except BlockingIOError:
+                        continue
+
+                    for event in events:
+                        if event.type == e.EV_KEY:
+                            if event.code in GAMEPAD_BUTTON_MAP:
+                                virtual.write(e.EV_KEY, GAMEPAD_BUTTON_MAP[event.code], event.value)
+                            elif event.code in DIGITAL_TRIGGER_TO_AXIS:
+                                if not has_analog_triggers:
+                                    trig_axis = DIGITAL_TRIGGER_TO_AXIS[event.code]
+                                    virtual.write(e.EV_ABS, trig_axis, 255 if event.value else 0)
+                                if self.profile_cfg["digital_triggers"]:
+                                    virtual.write(e.EV_KEY, event.code, int(bool(event.value)))
+                        elif event.type == e.EV_ABS and event.code in STICKS + TRIGGERS + HAT:
+                            mapped = self._map_axis(event.code, event.value, src_ranges)
+                            virtual.write(e.EV_ABS, event.code, mapped)
+                            if self.profile_cfg["digital_triggers"] and event.code in TRIGGER_BUTTONS:
+                                virtual.write(e.EV_KEY, TRIGGER_BUTTONS[event.code], int(mapped > 10))
+                        elif event.type == e.EV_SYN and event.code == e.SYN_REPORT:
+                            virtual.syn()
+                        elif event.type == e.EV_SYN and event.code == e.SYN_DROPPED:
+                            self._sync_state(dev, virtual, src_ranges, has_analog_triggers)
+        except OSError as exc:
+            if exc.errno == errno.ENODEV:
+                self._log(f"[{self.name}] Controller disconnected (ENODEV).")
+                self._status("stopped", "disconnected")
+            else:
+                self._log(f"[{self.name}] Error: {exc}")
+                self._status("error", str(exc))
+                if self._on_status is None:
+                    raise
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if virtual is not None:
+                try:
+                    release_gamepad(virtual, self.profile_cfg)
+                except OSError:
+                    pass
+            if dev is not None and is_grabbed:
+                try:
+                    dev.ungrab()
+                except OSError:
+                    pass
+                self._log(f"[{self.name}] RELEASED")
+            if virtual is not None:
+                virtual.close()
             if dev is not None:
                 dev.close()
             self._status("stopped", "")

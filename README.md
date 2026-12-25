@@ -6,7 +6,7 @@
 
 ![Platform](https://img.shields.io/badge/Platform-Linux-FCC624?logo=linux&logoColor=black) ![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white) ![GUI](https://img.shields.io/badge/GUI-PySide6-41CD52?logo=qt&logoColor=white) ![Input](https://img.shields.io/badge/Input-evdev%20%2F%20uinput-blue)
 
-Turn multiple physical keyboards into separate virtual Xbox 360 or DualShock 4 gamepads on Linux for local multiplayer games—with live keyboard identification and leak-free passthrough toggling.
+Turn multiple physical keyboards **and** wired/wireless controllers (DualShock 4, DualSense, Xbox, Switch Pro, generic HID pads) into separate virtual Xbox 360 or DualShock 4 gamepads on Linux for local multiplayer games—with live device identification and leak-free passthrough toggling.
 
 <details>
 <summary>Table of Contents</summary>
@@ -34,8 +34,8 @@ keyboards-as-gamepads
 
 ## Features
 
-- **Multi-player keyboards**: Run your internal keyboard and one or more external keyboards as independent virtual controllers.
-- **Live keyboard identification**: Press any key on a detected keyboard to light up its row in the GUI so you instantly know which device is which.
+- **Multi-player keyboards & controllers**: Use internal/external keyboards plus any wired or Bluetooth controller as independent virtual gamepads (`x360`, `tekken`, or `sony`).
+- **Live device identification**: Press any key, button, D-pad, trigger, or move a stick past the deadzone to light up its row in the GUI so you instantly know which device is which.
 - **Zero key-leak passthrough toggle**: Press `F10` or `NumLock` on a player's keyboard to switch between **Gamepad** and **Passthrough** mode without leaking `^[[21~` or triggering shortcuts.
 - **Controller profiles**: Choose `x360` (Blur / general Xbox 360 games), `tekken` (D-pad only), or `sony` (DualShock 4 v2).
 - **GUI & CLI**: Use the `PySide6` desktop app (also added to your app launcher) or run `multi_kbd_controller.py` directly from the terminal.

@@ -35,19 +35,23 @@ from PySide6.QtWidgets import (
 )
 
 from multi_kbd_controller import (
+    HAT,
     PROFILES,
+    STICKS,
+    TRIGGERS,
     ControllerWorker,
-    KeyboardInfo,
-    list_keyboards,
+    DeviceInfo,
+    GamepadBridgeWorker,
+    list_input_devices,
 )
 
 HIGHLIGHT_MS = 1200
 
 
 class KeyboardMonitorThread(QThread):
-    """Passively monitors ungrabbed keyboards so pressing any key highlights them."""
+    """Passively monitors ungrabbed keyboards and controllers so any input highlights them."""
 
-    key_activity = Signal(str, str)  # (device_path, key_label)
+    key_activity = Signal(str, str)  # (device_path, input_label)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -65,11 +69,16 @@ class KeyboardMonitorThread(QThread):
         self._stop_event.set()
         self._dirty.set()
 
-    def _key_label(self, code: int) -> str:
-        name = e.KEY.get(code)
+    def _event_label(self, ev_type: int, code: int) -> str:
+        if ev_type == e.EV_KEY:
+            name = e.KEY.get(code) or e.BTN.get(code)
+            if isinstance(name, list):
+                return name[0]
+            return name or f"BTN_{code}"
+        name = e.ABS.get(code)
         if isinstance(name, list):
             return name[0]
-        return name or f"KEY_{code}"
+        return name or f"ABS_{code}"
 
     def _close_devices(
         self,
@@ -89,6 +98,7 @@ class KeyboardMonitorThread(QThread):
 
     def run(self) -> None:
         open_devs: dict[str, evdev.InputDevice] = {}
+        abs_ranges: dict[str, dict[int, tuple[int, int, int]]] = {}  # path -> {axis: (min, center, max)}
         with selectors.DefaultSelector() as selector:
             try:
                 while not self._stop_event.is_set():
@@ -101,6 +111,7 @@ class KeyboardMonitorThread(QThread):
                         for path in list(open_devs.keys()):
                             if path not in desired:
                                 dev = open_devs.pop(path)
+                                abs_ranges.pop(path, None)
                                 try:
                                     selector.unregister(dev)
                                 except (KeyError, ValueError, OSError):
@@ -116,6 +127,12 @@ class KeyboardMonitorThread(QThread):
                                 continue
                             try:
                                 dev = evdev.InputDevice(path)
+                                ranges: dict[int, tuple[int, int, int]] = {}
+                                for axis, info in dev.capabilities(absinfo=True).get(e.EV_ABS, ()):
+                                    if axis in STICKS + TRIGGERS + HAT:
+                                        center = 0 if axis in TRIGGERS else (info.min + info.max) // 2
+                                        ranges[axis] = (info.min, center, info.max)
+                                abs_ranges[path] = ranges
                                 selector.register(dev, selectors.EVENT_READ, data=path)
                                 open_devs[path] = dev
                             except OSError:
@@ -140,6 +157,7 @@ class KeyboardMonitorThread(QThread):
                             continue
                         except OSError:
                             open_devs.pop(path, None)
+                            abs_ranges.pop(path, None)
                             try:
                                 selector.unregister(dev)
                             except (KeyError, ValueError, OSError):
@@ -150,29 +168,40 @@ class KeyboardMonitorThread(QThread):
                                 pass
                             continue
 
+                        ranges = abs_ranges.get(path, {})
                         for event in events:
                             if event.type == e.EV_KEY and event.value == 1:
-                                self.key_activity.emit(path, self._key_label(event.code))
+                                self.key_activity.emit(path, self._event_label(e.EV_KEY, event.code))
+                            elif event.type == e.EV_ABS and event.code in ranges:
+                                amin, center, amax = ranges[event.code]
+                                span = max(1, amax - amin)
+                                if event.code in HAT and event.value != 0:
+                                    self.key_activity.emit(path, self._event_label(e.EV_ABS, event.code))
+                                elif event.code in TRIGGERS and (event.value - amin) > span * 0.25:
+                                    self.key_activity.emit(path, self._event_label(e.EV_ABS, event.code))
+                                elif event.code in STICKS and abs(event.value - center) > span * 0.25:
+                                    self.key_activity.emit(path, self._event_label(e.EV_ABS, event.code))
             finally:
                 self._close_devices(selector, open_devs)
 
 
 class ControllerThread(QThread):
-    """Wraps ControllerWorker inside a Qt thread with signal callbacks."""
+    """Wraps ControllerWorker (keyboard) or GamepadBridgeWorker (controller) in a Qt thread."""
 
     status_changed = Signal(str, str)  # (state, detail)
     log_message = Signal(str)
 
     def __init__(
         self,
-        kbd_path: str,
+        dev_info: DeviceInfo,
         name: str,
         profile: str,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.worker = ControllerWorker(
-            kbd_path=kbd_path,
+        worker_cls = GamepadBridgeWorker if dev_info.kind == "gamepad" else ControllerWorker
+        self.worker = worker_cls(
+            dev_info.path,
             name=name,
             profile=profile,
             on_status=lambda state, detail: self.status_changed.emit(state, detail),
@@ -190,21 +219,22 @@ class ControllerThread(QThread):
 
 
 class PlayerRowWidget(QFrame):
-    """UI card representing one keyboard -> virtual controller slot."""
+    """UI card representing one keyboard or controller -> virtual gamepad slot."""
 
-    running_changed = Signal(str, bool)  # (kbd_path, is_running)
+    running_changed = Signal(str, bool)  # (device_path, is_running)
     remove_requested = Signal(object)  # (self)
     log_message = Signal(str)
 
     def __init__(
         self,
-        kbd: KeyboardInfo,
+        kbd: DeviceInfo,
         default_name: str,
         default_profile: str = "x360",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.kbd = kbd
+        self.is_gamepad = kbd.kind == "gamepad"
         self._thread: ControllerThread | None = None
         self._state = "stopped"
 
@@ -215,13 +245,14 @@ class PlayerRowWidget(QFrame):
         layout.setContentsMargins(10, 8, 10, 8)
         layout.setSpacing(10)
 
-        # Left: editable controller name + keyboard path
+        # Left: editable controller name + device path
         info_col = QVBoxLayout()
         info_col.setSpacing(2)
         self.name_edit = QLineEdit(default_name)
         self.name_edit.setPlaceholderText("Virtual controller name")
         self.name_edit.setMinimumWidth(160)
-        kbd_label = QLabel(f"{kbd.name}  ({kbd.path})")
+        kind_tag = "Controller" if self.is_gamepad else "Keyboard"
+        kbd_label = QLabel(f"[{kind_tag}] {kbd.name}  ({kbd.path})")
         kbd_label.setObjectName("MutedLabel")
         info_col.addWidget(self.name_edit)
         info_col.addWidget(kbd_label)
@@ -235,8 +266,8 @@ class PlayerRowWidget(QFrame):
         if idx >= 0:
             self.profile_combo.setCurrentIndex(idx)
         self.profile_combo.setToolTip(
-            "x360: D-pad + Left Stick (best for Blur)\n"
-            "tekken: D-pad only\n"
+            "x360: Xbox 360 (045e:028e), best for Blur & XInput games\n"
+            "tekken: Xbox 360 (D-pad only for keyboards)\n"
             "sony: DualShock 4 v2 (054c:09cc)"
         )
         layout.addWidget(self.profile_combo)
@@ -248,10 +279,14 @@ class PlayerRowWidget(QFrame):
         self.status_badge.setObjectName("StatusBadge")
         layout.addWidget(self.status_badge)
 
-        # Toggle Gamepad / Passthrough
+        # Toggle Gamepad / Passthrough (keyboard only)
         self.mode_btn = QPushButton("Passthrough")
         self.mode_btn.setEnabled(False)
-        self.mode_btn.setToolTip("Switch between Gamepad and Passthrough mode (same as F10/NumLock)")
+        self.mode_btn.setVisible(not self.is_gamepad)
+        self.mode_btn.setToolTip(
+            "Switch between Gamepad and Passthrough mode (same as F10/NumLock).\n"
+            "Keeps the virtual XInput slot reserved; click Stop to remove it."
+        )
         self.mode_btn.clicked.connect(self._on_toggle_mode)
         layout.addWidget(self.mode_btn)
 
@@ -280,6 +315,15 @@ class PlayerRowWidget(QFrame):
             )
             self.mode_btn.setText("To Passthrough")
             self.mode_btn.setEnabled(True)
+            self.start_btn.setText("Stop")
+            self.name_edit.setEnabled(False)
+            self.profile_combo.setEnabled(False)
+        elif state == "bridged":
+            self.status_badge.setText("BRIDGED")
+            self.status_badge.setStyleSheet(
+                "background:#0369a1; color:#e0f2fe; border-radius:6px; padding:4px 8px; font-weight:600;"
+            )
+            self.mode_btn.setEnabled(False)
             self.start_btn.setText("Stop")
             self.name_edit.setEnabled(False)
             self.profile_combo.setEnabled(False)
@@ -322,7 +366,7 @@ class PlayerRowWidget(QFrame):
         profile = str(self.profile_combo.currentData())
 
         self.running_changed.emit(self.kbd.path, True)
-        thread = ControllerThread(self.kbd.path, name, profile, self)
+        thread = ControllerThread(self.kbd, name, profile, self)
         thread.status_changed.connect(self._on_status_changed)
         thread.log_message.connect(self.log_message.emit)
         thread.finished.connect(self._on_thread_finished)
@@ -369,7 +413,7 @@ class MainWindow(QMainWindow):
             self.setWindowIcon(QIcon(str(icon_path)))
         self.resize(880, 620)
 
-        self._keyboards: list[KeyboardInfo] = []
+        self._keyboards: list[DeviceInfo] = []
         self._row_by_path: dict[str, int] = {}
         self._last_hit: dict[str, float] = {}
         self._player_rows: list[PlayerRowWidget] = []
@@ -407,16 +451,16 @@ class MainWindow(QMainWindow):
         splitter = QSplitter(Qt.Orientation.Vertical)
         root.addWidget(splitter, stretch=1)
 
-        # --- Top section: Detected Keyboards ---
+        # --- Top section: Detected Keyboards & Controllers ---
         kbd_container = QWidget()
         kbd_layout = QVBoxLayout(kbd_container)
         kbd_layout.setContentsMargins(0, 0, 0, 0)
         kbd_layout.setSpacing(6)
 
         kbd_header = QHBoxLayout()
-        title_lbl = QLabel("Detected Keyboards")
+        title_lbl = QLabel("Detected Keyboards & Controllers")
         title_lbl.setObjectName("SectionTitle")
-        hint_lbl = QLabel("Press any key on a keyboard to light it up below")
+        hint_lbl = QLabel("Press any key/button or move a stick to light up its row")
         hint_lbl.setObjectName("MutedLabel")
         self.refresh_btn = QPushButton("Refresh")
         self.refresh_btn.clicked.connect(self.refresh_keyboards)
@@ -429,16 +473,17 @@ class MainWindow(QMainWindow):
         kbd_header.addWidget(self.add_btn)
         kbd_layout.addLayout(kbd_header)
 
-        self.kbd_table = QTableWidget(0, 4)
-        self.kbd_table.setHorizontalHeaderLabels(["Activity", "Keyboard", "Event Path", "ID Symlink"])
+        self.kbd_table = QTableWidget(0, 5)
+        self.kbd_table.setHorizontalHeaderLabels(["Activity", "Type", "Device", "Event Path", "ID Symlink"])
         self.kbd_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.kbd_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.kbd_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.kbd_table.verticalHeader().setVisible(False)
         self.kbd_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self.kbd_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.kbd_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self.kbd_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.kbd_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.kbd_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.kbd_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.kbd_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self.kbd_table.itemDoubleClicked.connect(lambda _: self._add_selected_keyboard())
         kbd_layout.addWidget(self.kbd_table)
         splitter.addWidget(kbd_container)
@@ -452,7 +497,7 @@ class MainWindow(QMainWindow):
         players_header = QHBoxLayout()
         players_title = QLabel("Players")
         players_title.setObjectName("SectionTitle")
-        players_hint = QLabel("Press F10 or NumLock on a player's keyboard to toggle Gamepad / Passthrough")
+        players_hint = QLabel("Keyboards: F10/NumLock toggles passthrough • Stop removes a virtual pad")
         players_hint.setObjectName("MutedLabel")
         players_header.addWidget(players_title)
         players_header.addWidget(players_hint)
@@ -466,7 +511,7 @@ class MainWindow(QMainWindow):
         self.players_list_layout = QVBoxLayout(self.players_inner)
         self.players_list_layout.setContentsMargins(0, 0, 0, 0)
         self.players_list_layout.setSpacing(6)
-        self.empty_players_lbl = QLabel('No players added yet. Select a keyboard above and click "Add as Player" (or double-click it).')
+        self.empty_players_lbl = QLabel('No players added yet. Select a keyboard or controller above and click "Add as Player" (or double-click it).')
         self.empty_players_lbl.setObjectName("MutedLabel")
         self.empty_players_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.players_list_layout.addWidget(self.empty_players_lbl)
@@ -549,23 +594,29 @@ class MainWindow(QMainWindow):
         self._monitor.set_paths(paths)
 
     def refresh_keyboards(self) -> None:
-        keyboards, denied = list_keyboards()
-        self._keyboards = keyboards
+        devices, denied = list_input_devices()
+        self._keyboards = devices
         self._row_by_path.clear()
         self._check_permissions(denied)
 
-        self.kbd_table.setRowCount(len(keyboards))
-        for row, kbd in enumerate(keyboards):
-            self._row_by_path[kbd.path] = row
+        self.kbd_table.setRowCount(len(devices))
+        for row, dev in enumerate(devices):
+            self._row_by_path[dev.path] = row
             act_item = QTableWidgetItem("Idle")
             act_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            type_label = "Controller" if dev.kind == "gamepad" else "Keyboard"
+            type_item = QTableWidgetItem(type_label)
+            type_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.kbd_table.setItem(row, 0, act_item)
-            self.kbd_table.setItem(row, 1, QTableWidgetItem(kbd.name))
-            self.kbd_table.setItem(row, 2, QTableWidgetItem(kbd.path))
-            self.kbd_table.setItem(row, 3, QTableWidgetItem(kbd.by_id or "—"))
+            self.kbd_table.setItem(row, 1, type_item)
+            self.kbd_table.setItem(row, 2, QTableWidgetItem(dev.name))
+            self.kbd_table.setItem(row, 3, QTableWidgetItem(dev.path))
+            self.kbd_table.setItem(row, 4, QTableWidgetItem(dev.by_id or "—"))
 
+        kbd_count = sum(1 for d in devices if d.kind == "keyboard")
+        pad_count = sum(1 for d in devices if d.kind == "gamepad")
         self._sync_monitor_paths()
-        self._append_log(f"Detected {len(keyboards)} keyboard(s).")
+        self._append_log(f"Detected {kbd_count} keyboard(s) and {pad_count} controller(s).")
 
     def _on_key_activity(self, path: str, key_label: str) -> None:
         row = self._row_by_path.get(path)
@@ -608,17 +659,17 @@ class MainWindow(QMainWindow):
     def _add_selected_keyboard(self) -> None:
         row = self.kbd_table.currentRow()
         if row < 0 or row >= len(self._keyboards):
-            QMessageBox.information(self, "No Keyboard Selected", "Select a keyboard from the list first.")
+            QMessageBox.information(self, "No Device Selected", "Select a keyboard or controller from the list first.")
             return
-        kbd = self._keyboards[row]
-        if any(p.kbd.path == kbd.path for p in self._player_rows):
-            self._append_log(f"Keyboard {kbd.path} is already added as a player.")
+        dev = self._keyboards[row]
+        if any(p.kbd.path == dev.path for p in self._player_rows):
+            self._append_log(f"Device {dev.path} is already added as a player.")
             return
 
         default_name = f"Virtual X360 P{self._next_player_num}"
         self._next_player_num += 1
 
-        player = PlayerRowWidget(kbd, default_name=default_name, default_profile="x360", parent=self)
+        player = PlayerRowWidget(dev, default_name=default_name, default_profile="x360", parent=self)
         player.running_changed.connect(self._on_player_running_changed)
         player.remove_requested.connect(self._on_remove_player)
         player.log_message.connect(self._append_log)
@@ -626,7 +677,7 @@ class MainWindow(QMainWindow):
         self._player_rows.append(player)
         self.empty_players_lbl.setVisible(False)
         self.players_list_layout.insertWidget(self.players_list_layout.count() - 1, player)
-        self._append_log(f"Added {default_name} using {kbd.name} ({kbd.path}).")
+        self._append_log(f"Added {default_name} using {dev.name} ({dev.path}).")
 
     def _on_player_running_changed(self, path: str, is_running: bool) -> None:
         if is_running:
