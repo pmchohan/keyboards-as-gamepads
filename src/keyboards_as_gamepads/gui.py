@@ -32,21 +32,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mapping_dialog import MappingDialog
-from multi_kbd_controller import (
-    HAT,
-    PROFILES,
-    STICKS,
-    TRIGGERS,
-    ControllerWorker,
-    DeviceInfo,
-    GamepadBridgeWorker,
+from .backends import get_backend
+from .backends.base import DeviceInfo
+from .config import (
+    PROFILE_NAMES,
     format_key_name,
-    list_input_devices,
     load_player_bindings,
     save_player_bindings,
 )
+from .mapping_dialog import MappingDialog
 
+_BACKEND = get_backend()
 HIGHLIGHT_MS = 1200
 
 
@@ -57,132 +53,16 @@ class DeviceMonitorThread(QThread):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._stop_event = threading.Event()
-        self._paths_lock = threading.Lock()
-        self._paths: set[str] = set()
-        self._dirty = threading.Event()
+        self._monitor = _BACKEND.DeviceMonitor()
 
     def set_paths(self, paths: list[str]) -> None:
-        with self._paths_lock:
-            self._paths = set(paths)
-        self._dirty.set()
+        self._monitor.set_paths(paths)
 
     def stop(self) -> None:
-        self._stop_event.set()
-        self._dirty.set()
-
-    def _event_label(self, ev_type: int, code: int) -> str:
-        if ev_type == e.EV_KEY:
-            name = e.KEY.get(code) or e.BTN.get(code)
-            if isinstance(name, list):
-                return name[0]
-            return name or f"BTN_{code}"
-        name = e.ABS.get(code)
-        if isinstance(name, list):
-            return name[0]
-        return name or f"ABS_{code}"
-
-    def _close_devices(
-        self,
-        selector: selectors.BaseSelector,
-        open_devs: dict[str, evdev.InputDevice],
-    ) -> None:
-        for path in list(open_devs.keys()):
-            dev = open_devs.pop(path)
-            try:
-                selector.unregister(dev)
-            except (KeyError, ValueError, OSError):
-                pass
-            try:
-                dev.close()
-            except OSError:
-                pass
+        self._monitor.stop()
 
     def run(self) -> None:
-        open_devs: dict[str, evdev.InputDevice] = {}
-        abs_ranges: dict[str, dict[int, tuple[int, int, int]]] = {}
-        with selectors.DefaultSelector() as selector:
-            try:
-                while not self._stop_event.is_set():
-                    if self._dirty.is_set():
-                        self._dirty.clear()
-                        with self._paths_lock:
-                            desired = set(self._paths)
-
-                        for path in list(open_devs.keys()):
-                            if path not in desired:
-                                dev = open_devs.pop(path)
-                                abs_ranges.pop(path, None)
-                                try:
-                                    selector.unregister(dev)
-                                except (KeyError, ValueError, OSError):
-                                    pass
-                                try:
-                                    dev.close()
-                                except OSError:
-                                    pass
-
-                        for path in desired:
-                            if path in open_devs:
-                                continue
-                            try:
-                                dev = evdev.InputDevice(path)
-                                ranges: dict[int, tuple[int, int, int]] = {}
-                                for axis, info in dev.capabilities(absinfo=True).get(e.EV_ABS, ()):
-                                    if axis in STICKS + TRIGGERS + HAT:
-                                        center = 0 if axis in TRIGGERS else (info.min + info.max) // 2
-                                        ranges[axis] = (info.min, center, info.max)
-                                abs_ranges[path] = ranges
-                                selector.register(dev, selectors.EVENT_READ, data=path)
-                                open_devs[path] = dev
-                            except OSError:
-                                continue
-
-                    if not open_devs:
-                        self._dirty.wait(timeout=0.15)
-                        continue
-
-                    try:
-                        ready = selector.select(timeout=0.15)
-                    except (OSError, ValueError):
-                        self._dirty.set()
-                        continue
-
-                    for key, _ in ready:
-                        dev = key.fileobj
-                        path = key.data
-                        try:
-                            events = dev.read()
-                        except BlockingIOError:
-                            continue
-                        except OSError:
-                            open_devs.pop(path, None)
-                            abs_ranges.pop(path, None)
-                            try:
-                                selector.unregister(dev)
-                            except (KeyError, ValueError, OSError):
-                                pass
-                            try:
-                                dev.close()
-                            except OSError:
-                                pass
-                            continue
-
-                        ranges = abs_ranges.get(path, {})
-                        for event in events:
-                            if event.type == e.EV_KEY and event.value == 1:
-                                self.device_activity.emit(path, self._event_label(e.EV_KEY, event.code))
-                            elif event.type == e.EV_ABS and event.code in ranges:
-                                amin, center, amax = ranges[event.code]
-                                span = max(1, amax - amin)
-                                if event.code in HAT and event.value != 0:
-                                    self.device_activity.emit(path, self._event_label(e.EV_ABS, event.code))
-                                elif event.code in TRIGGERS and (event.value - amin) > span * 0.25:
-                                    self.device_activity.emit(path, self._event_label(e.EV_ABS, event.code))
-                                elif event.code in STICKS and abs(event.value - center) > span * 0.25:
-                                    self.device_activity.emit(path, self._event_label(e.EV_ABS, event.code))
-            finally:
-                self._close_devices(selector, open_devs)
+        self._monitor.run(lambda path, label: self.device_activity.emit(path, label))
 
 
 class ControllerThread(QThread):
@@ -202,7 +82,7 @@ class ControllerThread(QThread):
     ) -> None:
         super().__init__(parent)
         if dev_info.kind == "gamepad":
-            self.worker = GamepadBridgeWorker(
+            self.worker = _BACKEND.GamepadBridgeWorker(
                 dev_info.path,
                 name=name,
                 profile=profile,
@@ -210,7 +90,7 @@ class ControllerThread(QThread):
                 on_log=lambda msg: self.log_message.emit(msg),
             )
         else:
-            self.worker = ControllerWorker(
+            self.worker = _BACKEND.ControllerWorker(
                 dev_info.path,
                 name=name,
                 profile=profile,
@@ -365,7 +245,7 @@ class PlayerCardWidget(QFrame):
         # Profile selector
         self.profile_combo = QComboBox()
         self.profile_combo.setFixedSize(96, 32)
-        for prof in PROFILES:
+        for prof in PROFILE_NAMES:
             self.profile_combo.addItem(prof, prof)
         idx = self.profile_combo.findData(default_profile)
         if idx >= 0:
@@ -551,7 +431,9 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("Keyboards as Gamepads")
-        self._icon_path = Path(__file__).resolve().parent / "assets" / "icon.svg"
+        self._icon_path = Path(__file__).resolve().parents[2] / "assets" / "icon.svg"
+        if not self._icon_path.exists():
+            self._icon_path = Path(__file__).resolve().parent / "assets" / "icon.svg"
         if self._icon_path.exists():
             self.setWindowIcon(QIcon(str(self._icon_path)))
         self.resize(980, 660)
@@ -1051,25 +933,9 @@ class MainWindow(QMainWindow):
         self.summary_pill.setText(f"{avail_count} available  •  {player_count} player{'s' if player_count != 1 else ''}")
 
     def _check_permissions(self, denied_events: list[str]) -> None:
-        uinput_ok = os.access("/dev/uinput", os.R_OK | os.W_OK)
-        issues: list[str] = []
-        if denied_events:
-            issues.append(f"Cannot read {len(denied_events)} /dev/input/event* device(s).")
-        if not uinput_ok:
-            issues.append("No read/write access to /dev/uinput.")
-
-        if issues:
-            cmd = (
-                'sudo usermod -aG input "$USER" && '
-                "echo 'KERNEL==\"uinput\", GROUP=\"input\", MODE=\"0660\", OPTIONS+=\"static_node=uinput\"' "
-                "| sudo tee /etc/udev/rules.d/99-uinput.rules && "
-                "sudo udevadm control --reload-rules && sudo udevadm trigger"
-            )
-            self.perm_banner.setText(
-                "Permission needed (no-sudo mode): "
-                + " ".join(issues)
-                + f"\nRun once, then log out and back in:\n{cmd}"
-            )
+        msg = _BACKEND.check_permissions(denied_events)
+        if msg:
+            self.perm_banner.setText(msg)
             self.perm_banner.setVisible(True)
         else:
             self.perm_banner.setVisible(False)
@@ -1101,7 +967,7 @@ class MainWindow(QMainWindow):
         self._update_summary()
 
     def refresh_devices(self) -> None:
-        devices, denied = list_input_devices()
+        devices, denied = _BACKEND.list_input_devices()
         self._all_devices = devices
         self._check_permissions(denied)
         self._rebuild_available_list()

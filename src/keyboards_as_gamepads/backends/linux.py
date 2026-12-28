@@ -1,7 +1,9 @@
-import argparse
-from dataclasses import dataclass
+"""Linux backend using evdev and uinput."""
+
+from __future__ import annotations
+
 import errno
-import json
+import os
 from pathlib import Path
 import re
 import selectors
@@ -12,8 +14,15 @@ from typing import Callable
 import evdev
 from evdev import AbsInfo, UInput, ecodes as e
 
-TOGGLE_KEYS = {e.KEY_F10, e.KEY_NUMLOCK}
-TOGGLE_COOLDOWN = 0.35
+from ..config import (
+    DEFAULT_BINDINGS,
+    DEFAULT_TOGGLE_KEYS,
+    DIRECTION_ACTIONS,
+    RIGHT_STICK_ACTIONS,
+    TOGGLE_COOLDOWN,
+    format_key_name,
+)
+from .base import DeviceInfo
 
 STICKS = (e.ABS_X, e.ABS_Y, e.ABS_RX, e.ABS_RY)
 TRIGGERS = (e.ABS_Z, e.ABS_RZ)
@@ -40,91 +49,95 @@ ACTION_SPECS: dict[str, tuple[int, int, int]] = {
     "select": (e.EV_KEY, e.BTN_SELECT, 1),
 }
 
-DIRECTION_ACTIONS = ("up", "down", "left", "right")
-RIGHT_STICK_ACTIONS = ("rs_up", "rs_down", "rs_left", "rs_right")
-
-DEFAULT_BINDINGS: dict[str, str] = {
-    "up": "KEY_W",
-    "down": "KEY_S",
-    "left": "KEY_A",
-    "right": "KEY_D",
-    "rs_up": "KEY_UP",
-    "rs_down": "KEY_DOWN",
-    "rs_left": "KEY_LEFT",
-    "rs_right": "KEY_RIGHT",
-    "north": "KEY_U",
-    "east": "KEY_I",
-    "west": "KEY_J",
-    "south": "KEY_K",
-    "lb": "KEY_L",
-    "rb": "KEY_O",
-    "lt": "KEY_Q",
-    "rt": "KEY_E",
-    "start": "KEY_ENTER",
-    "select": "KEY_BACKSPACE",
+X360_CAP = {
+    e.EV_KEY: (
+        e.BTN_SOUTH, e.BTN_EAST, e.BTN_WEST, e.BTN_NORTH,
+        e.BTN_TL, e.BTN_TR,
+        e.BTN_SELECT, e.BTN_START, e.BTN_MODE,
+        e.BTN_THUMBL, e.BTN_THUMBR,
+    ),
+    e.EV_ABS: (
+        [(axis, AbsInfo(0, -32768, 32767, 0, 4096, 0)) for axis in STICKS]
+        + [(axis, AbsInfo(0, 0, 255, 0, 0, 0)) for axis in TRIGGERS]
+        + [(axis, AbsInfo(0, -1, 1, 0, 0, 0)) for axis in HAT]
+    ),
 }
 
-DEFAULT_TOGGLE_KEYS: list[str] = ["KEY_F10", "KEY_NUMLOCK"]
-
-CONFIG_PATH = Path.home() / ".config" / "keyboards-as-gamepads" / "bindings.json"
-
-KEYMAP = {
-    e.KEY_W: (e.EV_ABS, e.ABS_HAT0Y, -1),
-    e.KEY_S: (e.EV_ABS, e.ABS_HAT0Y, 1),
-    e.KEY_A: (e.EV_ABS, e.ABS_HAT0X, -1),
-    e.KEY_D: (e.EV_ABS, e.ABS_HAT0X, 1),
-    e.KEY_U: (e.EV_KEY, e.BTN_NORTH, 1),
-    e.KEY_I: (e.EV_KEY, e.BTN_EAST, 1),
-    e.KEY_J: (e.EV_KEY, e.BTN_WEST, 1),
-    e.KEY_K: (e.EV_KEY, e.BTN_SOUTH, 1),
-    e.KEY_O: (e.EV_KEY, e.BTN_TR, 1),
-    e.KEY_L: (e.EV_KEY, e.BTN_TL, 1),
-    e.KEY_Q: (e.EV_ABS, e.ABS_Z, 255),
-    e.KEY_E: (e.EV_ABS, e.ABS_RZ, 255),
-    e.KEY_ENTER: (e.EV_KEY, e.BTN_START, 1),
-    e.KEY_BACKSPACE: (e.EV_KEY, e.BTN_SELECT, 1),
+SONY_CAP = {
+    e.EV_KEY: (
+        e.BTN_SOUTH, e.BTN_EAST, e.BTN_WEST, e.BTN_NORTH,
+        e.BTN_TL, e.BTN_TR, e.BTN_TL2, e.BTN_TR2,
+        e.BTN_SELECT, e.BTN_START, e.BTN_MODE,
+        e.BTN_THUMBL, e.BTN_THUMBR,
+    ),
+    e.EV_ABS: (
+        [(axis, AbsInfo(128, 0, 255, 0, 15, 0)) for axis in STICKS]
+        + [(axis, AbsInfo(0, 0, 255, 0, 0, 0)) for axis in TRIGGERS]
+        + [(axis, AbsInfo(0, -1, 1, 0, 0, 0)) for axis in HAT]
+    ),
 }
 
-DIRECTION_KEYS = {e.KEY_W, e.KEY_S, e.KEY_A, e.KEY_D}
+TRIGGER_BUTTONS = {e.ABS_Z: e.BTN_TL2, e.ABS_RZ: e.BTN_TR2}
+
+PROFILES = {
+    "x360": {
+        "cap": X360_CAP,
+        "vendor": 0x045e,
+        "product": 0x028e,
+        "version": 0x0114,
+        "stick_range": (-32768, 0, 32767),
+        "mirror_stick": True,
+        "digital_triggers": False,
+    },
+    "tekken": {
+        "cap": X360_CAP,
+        "vendor": 0x045e,
+        "product": 0x028e,
+        "version": 0x0114,
+        "stick_range": (-32768, 0, 32767),
+        "mirror_stick": False,
+        "digital_triggers": False,
+    },
+    "sony": {
+        "cap": SONY_CAP,
+        "vendor": 0x054c,
+        "product": 0x09cc,
+        "version": 0x0111,
+        "stick_range": (0, 128, 255),
+        "mirror_stick": True,
+        "digital_triggers": True,
+    },
+}
+
+REQUIRED_KBD_KEYS = {e.KEY_A, e.KEY_D, e.KEY_S, e.KEY_W, e.KEY_ENTER, e.KEY_SPACE}
+GAMEPAD_DETECT_KEYS = {
+    e.BTN_SOUTH, e.BTN_EAST, e.BTN_NORTH, e.BTN_WEST,
+    e.BTN_GAMEPAD, e.BTN_JOYSTICK, e.BTN_TRIGGER_HAPPY1,
+}
+IGNORED_GAMEPAD_NAME_PARTS = ("motion sensors", "touchpad", "stylus")
+
+GAMEPAD_BUTTON_MAP = {
+    e.BTN_SOUTH: e.BTN_SOUTH,
+    e.BTN_EAST: e.BTN_EAST,
+    e.BTN_WEST: e.BTN_WEST,
+    e.BTN_NORTH: e.BTN_NORTH,
+    e.BTN_TL: e.BTN_TL,
+    e.BTN_TR: e.BTN_TR,
+    e.BTN_SELECT: e.BTN_SELECT,
+    e.BTN_START: e.BTN_START,
+    e.BTN_MODE: e.BTN_MODE,
+    e.BTN_THUMBL: e.BTN_THUMBL,
+    e.BTN_THUMBR: e.BTN_THUMBR,
+}
+
+DIGITAL_TRIGGER_TO_AXIS = {e.BTN_TL2: e.ABS_Z, e.BTN_TR2: e.ABS_RZ}
 
 
 def key_code_from_name(key_name: str | None) -> int | None:
     if not key_name:
         return None
     code = e.ecodes.get(key_name)
-    if isinstance(code, int):
-        return code
-    return None
-
-
-def format_key_name(key_name: str | None) -> str:
-    if not key_name:
-        return "—"
-    pretty = {
-        "KEY_ENTER": "Enter",
-        "KEY_BACKSPACE": "Bksp",
-        "KEY_SPACE": "Space",
-        "KEY_TAB": "Tab",
-        "KEY_ESC": "Esc",
-        "KEY_NUMLOCK": "NumLock",
-        "KEY_CAPSLOCK": "Caps",
-        "KEY_SCROLLLOCK": "ScrLk",
-        "KEY_LEFTSHIFT": "LShift",
-        "KEY_RIGHTSHIFT": "RShift",
-        "KEY_LEFTCTRL": "LCtrl",
-        "KEY_RIGHTCTRL": "RCtrl",
-        "KEY_LEFTALT": "LAlt",
-        "KEY_RIGHTALT": "RAlt",
-        "KEY_UP": "↑",
-        "KEY_DOWN": "↓",
-        "KEY_LEFT": "←",
-        "KEY_RIGHT": "→",
-    }
-    if key_name in pretty:
-        return pretty[key_name]
-    if key_name.startswith("KEY_"):
-        return key_name[4:]
-    return key_name
+    return code if isinstance(code, int) else None
 
 
 def build_keymap(
@@ -158,161 +171,35 @@ def parse_toggle_keys(toggle_names: list[str] | None = None) -> set[int]:
     return codes
 
 
-def load_all_bindings() -> dict[str, dict]:
-    if not CONFIG_PATH.exists():
-        return {}
-    try:
-        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        return {}
-
-
-def load_player_bindings(config_key: str) -> tuple[dict[str, str], list[str]]:
-    data = load_all_bindings().get(config_key, {})
-    bindings = dict(DEFAULT_BINDINGS)
-    saved_bindings = data.get("bindings")
-    if isinstance(saved_bindings, dict):
-        for action, key_name in saved_bindings.items():
-            if action in ACTION_SPECS and isinstance(key_name, str):
-                bindings[action] = key_name
-    saved_toggles = data.get("toggle_keys")
-    if isinstance(saved_toggles, list) and len(saved_toggles) <= 2:
-        toggles = [k if isinstance(k, str) else "" for k in saved_toggles]
-        while len(toggles) < 2:
-            toggles.append("")
-    else:
-        toggles = list(DEFAULT_TOGGLE_KEYS)
-    return bindings, toggles
-
-
-def save_player_bindings(config_key: str, bindings: dict[str, str], toggle_keys: list[str]) -> None:
-    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    all_data = load_all_bindings()
-    toggles = [k for k in toggle_keys[:2]]
-    while len(toggles) < 2:
-        toggles.append("")
-    all_data[config_key] = {
-        "bindings": {a: bindings.get(a, DEFAULT_BINDINGS[a]) for a in ACTION_SPECS},
-        "toggle_keys": toggles,
-    }
-    CONFIG_PATH.write_text(json.dumps(all_data, indent=2) + "\n", encoding="utf-8")
-
-# Full Xbox 360 layout so Wine/Proton/SDL/XInput games (e.g. Blur) recognize
-# each virtual device as a complete controller.
-X360_CAP = {
-    e.EV_KEY: (
-        e.BTN_SOUTH, e.BTN_EAST, e.BTN_WEST, e.BTN_NORTH,
-        e.BTN_TL, e.BTN_TR,
-        e.BTN_SELECT, e.BTN_START, e.BTN_MODE,
-        e.BTN_THUMBL, e.BTN_THUMBR,
-    ),
-    e.EV_ABS: (
-        [(axis, AbsInfo(0, -32768, 32767, 0, 4096, 0)) for axis in STICKS]
-        + [(axis, AbsInfo(0, 0, 255, 0, 0, 0)) for axis in TRIGGERS]
-        + [(axis, AbsInfo(0, -1, 1, 0, 0, 0)) for axis in HAT]
-    ),
-}
-
-# DualShock 4 v2 layout (054c:09cc) matching Linux hid-sony axis ranges.
-SONY_CAP = {
-    e.EV_KEY: (
-        e.BTN_SOUTH, e.BTN_EAST, e.BTN_WEST, e.BTN_NORTH,
-        e.BTN_TL, e.BTN_TR, e.BTN_TL2, e.BTN_TR2,
-        e.BTN_SELECT, e.BTN_START, e.BTN_MODE,
-        e.BTN_THUMBL, e.BTN_THUMBR,
-    ),
-    e.EV_ABS: (
-        [(axis, AbsInfo(128, 0, 255, 0, 15, 0)) for axis in STICKS]
-        + [(axis, AbsInfo(0, 0, 255, 0, 0, 0)) for axis in TRIGGERS]
-        + [(axis, AbsInfo(0, -1, 1, 0, 0, 0)) for axis in HAT]
-    ),
-}
-
-TRIGGER_BUTTONS = {
-    e.ABS_Z: e.BTN_TL2,
-    e.ABS_RZ: e.BTN_TR2,
-}
-
-PROFILES = {
-    "x360": {
-        "cap": X360_CAP,
-        "vendor": 0x045e,
-        "product": 0x028e,
-        "version": 0x0114,
-        "stick_range": (-32768, 0, 32767),
-        "mirror_stick": True,
-        "digital_triggers": False,
-    },
-    "tekken": {
-        "cap": X360_CAP,
-        "vendor": 0x045e,
-        "product": 0x028e,
-        "version": 0x0114,
-        "stick_range": (-32768, 0, 32767),
-        "mirror_stick": False,
-        "digital_triggers": False,
-    },
-    "sony": {
-        "cap": SONY_CAP,
-        "vendor": 0x054c,
-        "product": 0x09cc,
-        "version": 0x0111,
-        "stick_range": (0, 128, 255),
-        "mirror_stick": True,
-        "digital_triggers": True,
-    },
-}
-
-
 def make_phys(name: str) -> str:
     slug = re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-") or "pad"
     return f"multi-kbd/{slug}"
 
 
-REQUIRED_KBD_KEYS = {e.KEY_A, e.KEY_D, e.KEY_S, e.KEY_W, e.KEY_ENTER, e.KEY_SPACE}
-GAMEPAD_DETECT_KEYS = {
-    e.BTN_SOUTH, e.BTN_EAST, e.BTN_NORTH, e.BTN_WEST,
-    e.BTN_GAMEPAD, e.BTN_JOYSTICK, e.BTN_TRIGGER_HAPPY1,
-}
-IGNORED_GAMEPAD_NAME_PARTS = ("motion sensors", "touchpad", "stylus")
-
-GAMEPAD_BUTTON_MAP = {
-    e.BTN_SOUTH: e.BTN_SOUTH,
-    e.BTN_EAST: e.BTN_EAST,
-    e.BTN_WEST: e.BTN_WEST,
-    e.BTN_NORTH: e.BTN_NORTH,
-    e.BTN_TL: e.BTN_TL,
-    e.BTN_TR: e.BTN_TR,
-    e.BTN_SELECT: e.BTN_SELECT,
-    e.BTN_START: e.BTN_START,
-    e.BTN_MODE: e.BTN_MODE,
-    e.BTN_THUMBL: e.BTN_THUMBL,
-    e.BTN_THUMBR: e.BTN_THUMBR,
-}
-
-DIGITAL_TRIGGER_TO_AXIS = {
-    e.BTN_TL2: e.ABS_Z,
-    e.BTN_TR2: e.ABS_RZ,
-}
-
-
-@dataclass(frozen=True)
-class KeyboardInfo:
-    path: str
-    name: str
-    phys: str
-    by_id: str | None = None
-    kind: str = "keyboard"  # "keyboard" | "gamepad"
-    vendor: int = 0
-    product: int = 0
-
-
-DeviceInfo = KeyboardInfo
+def check_permissions(denied_paths: list[str]) -> str | None:
+    """Return a human-readable setup message if Linux permissions are missing, else None."""
+    uinput_ok = os.access("/dev/uinput", os.R_OK | os.W_OK)
+    issues: list[str] = []
+    if denied_paths:
+        issues.append(f"Cannot read {len(denied_paths)} /dev/input/event* device(s).")
+    if not uinput_ok:
+        issues.append("No read/write access to /dev/uinput.")
+    if not issues:
+        return None
+    cmd = (
+        'sudo usermod -aG input "$USER" && '
+        "echo 'KERNEL==\"uinput\", GROUP=\"input\", MODE=\"0660\", OPTIONS+=\"static_node=uinput\"' "
+        "| sudo tee /etc/udev/rules.d/99-uinput.rules && "
+        "sudo udevadm control --reload-rules && sudo udevadm trigger"
+    )
+    return (
+        "Permission needed (no-sudo mode): "
+        + " ".join(issues)
+        + f"\nRun once, then log out and back in:\n{cmd}"
+    )
 
 
 def list_input_devices() -> tuple[list[DeviceInfo], list[str]]:
-    """Return (detected keyboards and wired/wireless gamepads, permission-denied paths)."""
     by_id_map: dict[str, str] = {}
     by_id_dir = Path("/dev/input/by-id")
     if by_id_dir.exists():
@@ -383,12 +270,6 @@ def list_input_devices() -> tuple[list[DeviceInfo], list[str]]:
     return devices, denied
 
 
-def list_keyboards() -> tuple[list[KeyboardInfo], list[str]]:
-    """Return (detected keyboards only, permission-denied event paths)."""
-    devices, denied = list_input_devices()
-    return [d for d in devices if d.kind == "keyboard"], denied
-
-
 def release_gamepad(ui: UInput, profile_cfg: dict) -> None:
     _, stick_center, _ = profile_cfg["stick_range"]
     for code in profile_cfg["cap"][e.EV_KEY]:
@@ -453,6 +334,138 @@ def update_right_stick(
     ui.syn()
 
 
+class DeviceMonitor:
+    """Passively monitors unassigned Linux evdev devices for activity."""
+
+    def __init__(self) -> None:
+        self._stop_event = threading.Event()
+        self._paths_lock = threading.Lock()
+        self._paths: set[str] = set()
+        self._dirty = threading.Event()
+
+    def set_paths(self, paths: list[str]) -> None:
+        with self._paths_lock:
+            self._paths = set(paths)
+        self._dirty.set()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        self._dirty.set()
+
+    def _event_label(self, ev_type: int, code: int) -> str:
+        if ev_type == e.EV_KEY:
+            name = e.KEY.get(code) or e.BTN.get(code)
+            if isinstance(name, list):
+                return name[0]
+            return name or f"BTN_{code}"
+        name = e.ABS.get(code)
+        if isinstance(name, list):
+            return name[0]
+        return name or f"ABS_{code}"
+
+    def _close_devices(
+        self,
+        selector: selectors.BaseSelector,
+        open_devs: dict[str, evdev.InputDevice],
+    ) -> None:
+        for path in list(open_devs.keys()):
+            dev = open_devs.pop(path)
+            try:
+                selector.unregister(dev)
+            except (KeyError, ValueError, OSError):
+                pass
+            try:
+                dev.close()
+            except OSError:
+                pass
+
+    def run(self, on_activity: Callable[[str, str], None]) -> None:
+        open_devs: dict[str, evdev.InputDevice] = {}
+        abs_ranges: dict[str, dict[int, tuple[int, int, int]]] = {}
+        with selectors.DefaultSelector() as selector:
+            try:
+                while not self._stop_event.is_set():
+                    if self._dirty.is_set():
+                        self._dirty.clear()
+                        with self._paths_lock:
+                            desired = set(self._paths)
+
+                        for path in list(open_devs.keys()):
+                            if path not in desired:
+                                dev = open_devs.pop(path)
+                                abs_ranges.pop(path, None)
+                                try:
+                                    selector.unregister(dev)
+                                except (KeyError, ValueError, OSError):
+                                    pass
+                                try:
+                                    dev.close()
+                                except OSError:
+                                    pass
+
+                        for path in desired:
+                            if path in open_devs:
+                                continue
+                            try:
+                                dev = evdev.InputDevice(path)
+                                ranges: dict[int, tuple[int, int, int]] = {}
+                                for axis, info in dev.capabilities(absinfo=True).get(e.EV_ABS, ()):
+                                    if axis in STICKS + TRIGGERS + HAT:
+                                        center = 0 if axis in TRIGGERS else (info.min + info.max) // 2
+                                        ranges[axis] = (info.min, center, info.max)
+                                abs_ranges[path] = ranges
+                                selector.register(dev, selectors.EVENT_READ, data=path)
+                                open_devs[path] = dev
+                            except OSError:
+                                continue
+
+                    if not open_devs:
+                        self._dirty.wait(timeout=0.15)
+                        continue
+
+                    try:
+                        ready = selector.select(timeout=0.15)
+                    except (OSError, ValueError):
+                        self._dirty.set()
+                        continue
+
+                    for key, _ in ready:
+                        dev = key.fileobj
+                        path = key.data
+                        try:
+                            events = dev.read()
+                        except BlockingIOError:
+                            continue
+                        except OSError:
+                            open_devs.pop(path, None)
+                            abs_ranges.pop(path, None)
+                            try:
+                                selector.unregister(dev)
+                            except (KeyError, ValueError, OSError):
+                                pass
+                            try:
+                                dev.close()
+                            except OSError:
+                                pass
+                            continue
+
+                        ranges = abs_ranges.get(path, {})
+                        for event in events:
+                            if event.type == e.EV_KEY and event.value == 1:
+                                on_activity(path, self._event_label(e.EV_KEY, event.code))
+                            elif event.type == e.EV_ABS and event.code in ranges:
+                                amin, center, amax = ranges[event.code]
+                                span = max(1, amax - amin)
+                                if event.code in HAT and event.value != 0:
+                                    on_activity(path, self._event_label(e.EV_ABS, event.code))
+                                elif event.code in TRIGGERS and (event.value - amin) > span * 0.25:
+                                    on_activity(path, self._event_label(e.EV_ABS, event.code))
+                                elif event.code in STICKS and abs(event.value - center) > span * 0.25:
+                                    on_activity(path, self._event_label(e.EV_ABS, event.code))
+            finally:
+                self._close_devices(selector, open_devs)
+
+
 class ControllerWorker:
     """Runs one keyboard -> virtual gamepad + passthrough loop until stopped."""
 
@@ -496,10 +509,6 @@ class ControllerWorker:
 
     def stop(self) -> None:
         self._stop_event.set()
-
-    def set_mode(self, gamepad_mode: bool) -> None:
-        with self._mode_lock:
-            self._pending_mode = gamepad_mode
 
     def toggle_mode(self) -> None:
         with self._mode_lock:
@@ -555,8 +564,6 @@ class ControllerWorker:
                 filtered_types=(e.EV_SYN, e.EV_FF, e.EV_LED, e.EV_REP),
             )
 
-            # Keep the physical device grabbed for the whole session so toggle keys
-            # never leak (e.g., ^[[21~ for F10) to the terminal or other apps.
             dev.grab()
             is_grabbed = True
             self.gamepad_mode = True
@@ -573,13 +580,7 @@ class ControllerWorker:
                         pending = self._pending_mode
                         self._pending_mode = None
                     if pending is not None:
-                        self._apply_mode(
-                            pending,
-                            gamepad_ui,
-                            passthrough_ui,
-                            gamepad_pressed,
-                            passthrough_pressed,
-                        )
+                        self._apply_mode(pending, gamepad_ui, passthrough_ui, gamepad_pressed, passthrough_pressed)
 
                     ready = selector.select(timeout=0.1)
                     if not ready:
@@ -612,7 +613,6 @@ class ControllerWorker:
                         if self.gamepad_mode:
                             if event.code not in self._keymap or event.value == 2:
                                 continue
-
                             if event.value == 1:
                                 gamepad_pressed.add(event.code)
                             elif event.value == 0:
@@ -676,13 +676,11 @@ class ControllerWorker:
 def _scale_axis(value: int, src_min: int, src_max: int, dst_min: int, dst_max: int) -> int:
     if src_max == src_min:
         return (dst_min + dst_max) // 2
-    # Preserve exact center for 0..255 unsigned axes mapped to -32768..32767.
     if src_min == 0 and src_max == 255 and dst_min == -32768 and dst_max == 32767:
         return (value - 128) * 256 if value < 128 else (value - 128) * 32767 // 127
     if src_min == -32768 and src_max == 32767 and dst_min == 0 and dst_max == 255:
         return 128 if value == 0 else max(0, min(255, int(round((value + 32768) * 255 / 65535))))
-    ratio = (value - src_min) / (src_max - src_min)
-    ratio = max(0.0, min(1.0, ratio))
+    ratio = max(0.0, min(1.0, (value - src_min) / (src_max - src_min)))
     return int(round(dst_min + ratio * (dst_max - dst_min)))
 
 
@@ -722,7 +720,6 @@ class GamepadBridgeWorker:
         self._stop_event.set()
 
     def toggle_mode(self) -> None:
-        # Real gamepads are stopped to ungrab cleanly instead of double-emitting.
         pass
 
     def _map_axis(self, axis: int, value: int, src_ranges: dict[int, tuple[int, int]]) -> int:
@@ -733,11 +730,7 @@ class GamepadBridgeWorker:
         if axis in TRIGGERS:
             return _scale_axis(value, src_min, src_max, 0, 255)
         if axis in HAT:
-            if value < 0:
-                return -1
-            if value > 0:
-                return 1
-            return 0
+            return -1 if value < 0 else (1 if value > 0 else 0)
         return value
 
     def _sync_state(
@@ -811,7 +804,6 @@ class GamepadBridgeWorker:
                     ready = selector.select(timeout=0.1)
                     if not ready:
                         continue
-
                     try:
                         events = dev.read()
                     except BlockingIOError:
@@ -864,32 +856,3 @@ class GamepadBridgeWorker:
             if dev is not None:
                 dev.close()
             self._status("stopped", "")
-
-
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Expose a keyboard as a virtual gamepad with passthrough toggle."
-    )
-    parser.add_argument("kbd_path", help="Path to keyboard evdev node (e.g. /dev/input/event24)")
-    parser.add_argument("name", help='Virtual controller name (e.g. "Virtual X360 P1")')
-    parser.add_argument(
-        "--profile",
-        choices=tuple(PROFILES.keys()),
-        default="x360",
-        help=(
-            "x360: Xbox 360, D-pad + Left Stick (default, best for Blur); "
-            "tekken: Xbox 360, D-pad only; "
-            "sony: DualShock 4 v2 (054c:09cc), D-pad + Left Stick + L2/R2 buttons"
-        ),
-    )
-    return parser.parse_args()
-
-
-def main() -> None:
-    args = parse_args()
-    worker = ControllerWorker(args.kbd_path, args.name, profile=args.profile)
-    worker.run()
-
-
-if __name__ == "__main__":
-    main()

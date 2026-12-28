@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from multi_kbd_controller import (
+from .config import (
     DEFAULT_BINDINGS,
     DEFAULT_TOGGLE_KEYS,
     format_key_name,

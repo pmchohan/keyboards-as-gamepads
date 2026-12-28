@@ -102,13 +102,16 @@ keyboards-as-gamepads/
 
 ## Requirements
 
-- **Linux** with `uinput` kernel support
-- **Python 3.10+**
-- **Python packages**: `evdev` and `PySide6`
+- **Linux**: `uinput` kernel support, Python 3.10+, `evdev`, `PySide6`
+- **Windows 10/11**: Python 3.10+, `PySide6`, `vgamepad` (ViGEmBus 1.22.0), `interception-python` (Interception driver)
 
-```bash
-pip install evdev PySide6
-```
+## Credits & Third-Party Tools
+
+- [PySide6 (Qt for Python)](https://doc.qt.io/qtforpython-6/) — Desktop UI
+- [python-evdev](https://github.com/gvalkov/python-evdev) — Linux `evdev` / `uinput` bindings
+- [ViGEmBus](https://github.com/nefarius/ViGEmBus) & [vgamepad](https://github.com/yannbouteiller/vgamepad) — Windows virtual Xbox 360 / DualShock 4 emulation
+- [Interception](https://github.com/oblitum/Interception) & [interception-python](https://github.com/kennyhcy/interception-python) — Windows per-keyboard input capture & blocking
+- [PyInstaller](https://pyinstaller.org/) & [AppImageKit](https://github.com/AppImage/AppImageKit) — Standalone packaging
 
 ## License
 
