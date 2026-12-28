@@ -32,7 +32,7 @@ pyinstaller \
   --distpath "$BUILD_DIR/pyi-dist" \
   --workpath "$BUILD_DIR/pyi-work" \
   --specpath "$BUILD_DIR" \
-  "$ROOT_DIR/src/keyboards_as_gamepads/gui.py"
+  "$ROOT_DIR/scripts/pyinstaller_entry.py"
 
 cp -a "$BUILD_DIR/pyi-dist/$APP_NAME/." "$APPDIR/usr/bin/"
 cp "$ROOT_DIR/assets/icon.svg" "$APPDIR/$APP_NAME.svg"

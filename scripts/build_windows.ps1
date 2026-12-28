@@ -22,7 +22,7 @@ pyinstaller `
     --distpath $DistDir `
     --workpath $BuildDir `
     --specpath $BuildDir `
-    (Join-Path $RootDir "src\keyboards_as_gamepads\gui.py")
+    (Join-Path $RootDir "scripts\pyinstaller_entry.py")
 
 # 2. Build standalone uninstaller executable
 pyinstaller `

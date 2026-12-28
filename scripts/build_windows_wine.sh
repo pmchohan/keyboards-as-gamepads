@@ -86,7 +86,7 @@ wine "$WIN_PYTHON" -m PyInstaller \
   --distpath "$DIST_WIN" \
   --workpath "$BUILD_WIN" \
   --specpath "$BUILD_WIN" \
-  "$ROOT_WIN\\src\\keyboards_as_gamepads\\gui.py"
+  "$ROOT_WIN\\scripts\\pyinstaller_entry.py"
 
 echo "Building UninstallKeyboardsAsGamepads.exe..."
 wine "$WIN_PYTHON" -m PyInstaller \
