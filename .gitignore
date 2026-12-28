@@ -2,4 +2,8 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+build/
+dist/
+*.spec
+.wine-pybuild/
 .DS_Store

@@ -1,70 +1,431 @@
-"""Windows backend scaffold (ViGEmBus via vgamepad + Interception)."""
+"""Windows backend using ViGEmBus (vgamepad) and Interception (interception-python)."""
 
 from __future__ import annotations
 
 import threading
+import time
 from typing import Callable
 
+from ..config import (
+    DEFAULT_BINDINGS,
+    DEFAULT_TOGGLE_KEYS,
+    DIRECTION_ACTIONS,
+    RIGHT_STICK_ACTIONS,
+    TOGGLE_COOLDOWN,
+    format_key_name,
+)
 from .base import DeviceInfo
+
+# PS/2 Set 1 scancodes: KEY_* -> (scancode, is_e0)
+KEY_TO_SCANCODE: dict[str, tuple[int, bool]] = {
+    "KEY_ESC": (0x01, False),
+    "KEY_1": (0x02, False), "KEY_2": (0x03, False), "KEY_3": (0x04, False),
+    "KEY_4": (0x05, False), "KEY_5": (0x06, False), "KEY_6": (0x07, False),
+    "KEY_7": (0x08, False), "KEY_8": (0x09, False), "KEY_9": (0x0A, False),
+    "KEY_0": (0x0B, False), "KEY_MINUS": (0x0C, False), "KEY_EQUAL": (0x0D, False),
+    "KEY_BACKSPACE": (0x0E, False), "KEY_TAB": (0x0F, False),
+    "KEY_Q": (0x10, False), "KEY_W": (0x11, False), "KEY_E": (0x12, False),
+    "KEY_R": (0x13, False), "KEY_T": (0x14, False), "KEY_Y": (0x15, False),
+    "KEY_U": (0x16, False), "KEY_I": (0x17, False), "KEY_O": (0x18, False),
+    "KEY_P": (0x19, False), "KEY_LEFTBRACE": (0x1A, False), "KEY_RIGHTBRACE": (0x1B, False),
+    "KEY_ENTER": (0x1C, False), "KEY_KPENTER": (0x1C, True),
+    "KEY_LEFTCTRL": (0x1D, False), "KEY_RIGHTCTRL": (0x1D, True),
+    "KEY_A": (0x1E, False), "KEY_S": (0x1F, False), "KEY_D": (0x20, False),
+    "KEY_F": (0x21, False), "KEY_G": (0x22, False), "KEY_H": (0x23, False),
+    "KEY_J": (0x24, False), "KEY_K": (0x25, False), "KEY_L": (0x26, False),
+    "KEY_SEMICOLON": (0x27, False), "KEY_APOSTROPHE": (0x28, False), "KEY_GRAVE": (0x29, False),
+    "KEY_LEFTSHIFT": (0x2A, False), "KEY_BACKSLASH": (0x2B, False),
+    "KEY_Z": (0x2C, False), "KEY_X": (0x2D, False), "KEY_C": (0x2E, False),
+    "KEY_V": (0x2F, False), "KEY_B": (0x30, False), "KEY_N": (0x31, False),
+    "KEY_M": (0x32, False), "KEY_COMMA": (0x33, False), "KEY_DOT": (0x34, False),
+    "KEY_SLASH": (0x35, False), "KEY_RIGHTSHIFT": (0x36, False),
+    "KEY_LEFTALT": (0x38, False), "KEY_RIGHTALT": (0x38, True),
+    "KEY_SPACE": (0x39, False), "KEY_CAPSLOCK": (0x3A, False),
+    "KEY_F1": (0x3B, False), "KEY_F2": (0x3C, False), "KEY_F3": (0x3D, False),
+    "KEY_F4": (0x3E, False), "KEY_F5": (0x3F, False), "KEY_F6": (0x40, False),
+    "KEY_F7": (0x41, False), "KEY_F8": (0x42, False), "KEY_F9": (0x43, False),
+    "KEY_F10": (0x44, False), "KEY_NUMLOCK": (0x45, False), "KEY_SCROLLLOCK": (0x46, False),
+    "KEY_F11": (0x57, False), "KEY_F12": (0x58, False),
+    "KEY_HOME": (0x47, True), "KEY_UP": (0x48, True), "KEY_PAGEUP": (0x49, True),
+    "KEY_LEFT": (0x4B, True), "KEY_RIGHT": (0x4D, True),
+    "KEY_END": (0x4F, True), "KEY_DOWN": (0x50, True), "KEY_PAGEDOWN": (0x51, True),
+    "KEY_INSERT": (0x52, True), "KEY_DELETE": (0x53, True),
+}
+
+SCANCODE_TO_KEY: dict[tuple[int, bool], str] = {v: k for k, v in KEY_TO_SCANCODE.items()}
+
+# Interception KeyState flags
+_KEY_DOWN = 0x00
+_KEY_UP = 0x01
+_KEY_E0 = 0x02
+_FILTER_KEY_ALL = 0xFFFF
+
+
+def _stroke_key_id(stroke) -> tuple[int, bool]:
+    return (int(stroke.code), bool(stroke.state & _KEY_E0))
+
+
+def _is_key_up(stroke) -> bool:
+    return bool(stroke.state & _KEY_UP)
 
 
 def check_permissions(_denied_paths: list[str]) -> str | None:
     missing: list[str] = []
     try:
-        import vgamepad  # noqa: F401
-    except ImportError:
-        missing.append("vgamepad (and ViGEmBus 1.22.0 driver)")
+        import vgamepad as vg  # noqa: F401
+    except Exception:
+        missing.append("vgamepad / ViGEmBus 1.22.0 driver")
     try:
         import interception  # noqa: F401
-    except ImportError:
-        missing.append("interception-python (and Interception driver)")
-    if not missing:
-        return None
-    return (
-        "Windows backend requires: "
-        + ", ".join(missing)
-        + "\nInstall with: pip install keyboards-as-gamepads[windows]"
-    )
+    except Exception:
+        missing.append("interception-python / Interception driver")
+
+    if missing:
+        return (
+            "Windows backend missing: "
+            + ", ".join(missing)
+            + "\nInstall ViGEmBus 1.22.0 + Interception driver (reboot required) and: pip install keyboards-as-gamepads[windows]"
+        )
+
+    # Probe Interception context to see if kernel driver is active.
+    try:
+        from interception import Interception
+
+        ctx = Interception()
+        ctx.destroy()
+    except Exception as exc:
+        return (
+            f"Interception driver not active ({exc}). "
+            "Install the Interception driver as Administrator and reboot Windows."
+        )
+    return None
 
 
 def list_input_devices() -> tuple[list[DeviceInfo], list[str]]:
-    # TODO: Enumerate Interception keyboard/device handles on Windows.
-    return [], []
+    try:
+        from interception import Interception, MAX_DEVICES
+    except ImportError:
+        return [], []
+
+    devices: list[DeviceInfo] = []
+    try:
+        ctx = Interception()
+    except Exception:
+        return [], []
+
+    try:
+        # Interception keyboard devices are IDs 1..10 (MAX_DEVICES // 2).
+        max_kbd = min(10, MAX_DEVICES)
+        for dev_id in range(1, max_kbd + 1):
+            try:
+                hw_id = ctx.get_hardware_id(dev_id)
+            except Exception:
+                hw_id = ""
+            if not hw_id:
+                continue
+            label = f"Keyboard #{dev_id}"
+            devices.append(
+                DeviceInfo(
+                    path=str(dev_id),
+                    name=label,
+                    phys=hw_id,
+                    by_id=hw_id,
+                    kind="keyboard",
+                )
+            )
+    finally:
+        try:
+            ctx.destroy()
+        except Exception:
+            pass
+
+    return devices, []
 
 
 class DeviceMonitor:
+    """Passively monitors unassigned Windows keyboards via Interception."""
+
     def __init__(self) -> None:
-        self._stop = threading.Event()
+        self._stop_event = threading.Event()
+        self._paths_lock = threading.Lock()
+        self._ids: set[int] = set()
 
     def set_paths(self, paths: list[str]) -> None:
-        pass
+        with self._paths_lock:
+            self._ids = {int(p) for p in paths if p.isdigit()}
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_event.set()
 
     def run(self, on_activity: Callable[[str, str], None]) -> None:
-        self._stop.wait()
+        try:
+            from interception import Interception
+        except ImportError:
+            self._stop_event.wait()
+            return
+
+        try:
+            ctx = Interception()
+        except Exception:
+            self._stop_event.wait()
+            return
+
+        try:
+            ctx.set_filter(ctx.is_keyboard, _FILTER_KEY_ALL)
+            while not self._stop_event.is_set():
+                device = ctx.wait(100)
+                if not device:
+                    continue
+                stroke = ctx.receive(device)
+                if stroke is None:
+                    continue
+                # Always pass through immediately in passive monitor mode.
+                ctx.send(device, stroke)
+                with self._paths_lock:
+                    watched = device in self._ids
+                if watched and not _is_key_up(stroke):
+                    key_name = SCANCODE_TO_KEY.get(_stroke_key_id(stroke))
+                    on_activity(str(device), format_key_name(key_name) if key_name else f"SC_{stroke.code:#x}")
+        finally:
+            try:
+                ctx.destroy()
+            except Exception:
+                pass
 
 
 class ControllerWorker:
-    def __init__(self, kbd_path: str, name: str, profile: str = "x360", **kwargs) -> None:
+    """Runs one Windows Interception keyboard -> ViGEmBus virtual gamepad loop."""
+
+    def __init__(
+        self,
+        kbd_path: str,
+        name: str,
+        profile: str = "x360",
+        on_status: Callable[[str, str], None] | None = None,
+        on_log: Callable[[str], None] | None = None,
+        bindings: dict[str, str] | None = None,
+        toggle_keys: list[str] | None = None,
+    ) -> None:
+        self.kbd_id = int(kbd_path)
+        self.name = name
+        self.profile = profile
+        self._on_status = on_status
+        self._on_log = on_log
+        self._stop_event = threading.Event()
+        self._mode_lock = threading.Lock()
+        self._pending_mode: bool | None = None
         self.gamepad_mode = True
-        self._on_status = kwargs.get("on_status")
-        self._on_log = kwargs.get("on_log")
+
+        merged = dict(DEFAULT_BINDINGS)
+        if bindings:
+            merged.update(bindings)
+        self._action_by_sc: dict[tuple[int, bool], str] = {}
+        self._sc_by_action: dict[str, tuple[int, bool]] = {}
+        for action, key_name in merged.items():
+            sc = KEY_TO_SCANCODE.get(key_name)
+            if sc is not None:
+                self._action_by_sc[sc] = action
+                self._sc_by_action[action] = sc
+
+        t_names = list(DEFAULT_TOGGLE_KEYS if toggle_keys is None else toggle_keys)
+        self._toggle_names = t_names
+        self._toggle_scs = {KEY_TO_SCANCODE[k] for k in t_names if k in KEY_TO_SCANCODE}
+
+    def _log(self, msg: str) -> None:
+        if self._on_log is not None:
+            self._on_log(msg)
+        else:
+            print(msg)
+
+    def _status(self, state: str, detail: str = "") -> None:
+        if self._on_status is not None:
+            self._on_status(state, detail)
 
     def stop(self) -> None:
-        pass
+        self._stop_event.set()
 
     def toggle_mode(self) -> None:
-        pass
+        with self._mode_lock:
+            target = (not self._pending_mode) if self._pending_mode is not None else (not self.gamepad_mode)
+            self._pending_mode = target
 
     def run(self) -> None:
-        msg = "Windows Interception + ViGEmBus worker is not implemented yet."
-        if self._on_log:
-            self._on_log(msg)
-        if self._on_status:
-            self._on_status("error", msg)
+        try:
+            import vgamepad as vg
+            from interception import Interception
+        except ImportError as exc:
+            msg = f"Missing Windows dependencies ({exc}). Install vgamepad & interception-python."
+            self._log(msg)
+            self._status("error", msg)
+            return
+
+        is_sony = self.profile == "sony"
+        pad = vg.VDS4Gamepad() if is_sony else vg.VX360Gamepad()
+        ctx = Interception()
+        pressed_actions: set[str] = set()
+        last_toggle = 0.0
+
+        def release_all() -> None:
+            pad.reset()
+            pad.update()
+            pressed_actions.clear()
+
+        def sync_gamepad() -> None:
+            pad.reset()
+            if is_sony:
+                btn_map = {
+                    "south": vg.DS4_BUTTONS.DS4_BUTTON_CROSS,
+                    "east": vg.DS4_BUTTONS.DS4_BUTTON_CIRCLE,
+                    "west": vg.DS4_BUTTONS.DS4_BUTTON_SQUARE,
+                    "north": vg.DS4_BUTTONS.DS4_BUTTON_TRIANGLE,
+                    "lb": vg.DS4_BUTTONS.DS4_BUTTON_SHOULDER_LEFT,
+                    "rb": vg.DS4_BUTTONS.DS4_BUTTON_SHOULDER_RIGHT,
+                    "start": vg.DS4_BUTTONS.DS4_BUTTON_OPTIONS,
+                    "select": vg.DS4_BUTTONS.DS4_BUTTON_SHARE,
+                }
+                for act, btn in btn_map.items():
+                    if act in pressed_actions:
+                        pad.press_button(btn)
+                if "lt" in pressed_actions:
+                    pad.left_trigger(255)
+                if "rt" in pressed_actions:
+                    pad.right_trigger(255)
+                # D-pad
+                up, down = "up" in pressed_actions, "down" in pressed_actions
+                left, right = "left" in pressed_actions, "right" in pressed_actions
+                dpad_val = vg.DS4_DPAD_DIRECTIONS.DS4_BUTTON_DPAD_NONE
+                if up and right:
+                    dpad_val = vg.DS4_DPAD_DIRECTIONS.DS4_BUTTON_DPAD_NORTHEAST
+                elif up and left:
+                    dpad_val = vg.DS4_DPAD_DIRECTIONS.DS4_BUTTON_DPAD_NORTHWEST
+                elif down and right:
+                    dpad_val = vg.DS4_DPAD_DIRECTIONS.DS4_BUTTON_DPAD_SOUTHEAST
+                elif down and left:
+                    dpad_val = vg.DS4_DPAD_DIRECTIONS.DS4_BUTTON_DPAD_SOUTHWEST
+                elif up:
+                    dpad_val = vg.DS4_DPAD_DIRECTIONS.DS4_BUTTON_DPAD_NORTH
+                elif down:
+                    dpad_val = vg.DS4_DPAD_DIRECTIONS.DS4_BUTTON_DPAD_SOUTH
+                elif left:
+                    dpad_val = vg.DS4_DPAD_DIRECTIONS.DS4_BUTTON_DPAD_WEST
+                elif right:
+                    dpad_val = vg.DS4_DPAD_DIRECTIONS.DS4_BUTTON_DPAD_EAST
+                pad.directional_pad(dpad_val)
+            else:
+                btn_map = {
+                    "south": vg.XUSB_BUTTON.XUSB_GAMEPAD_A,
+                    "east": vg.XUSB_BUTTON.XUSB_GAMEPAD_B,
+                    "west": vg.XUSB_BUTTON.XUSB_GAMEPAD_X,
+                    "north": vg.XUSB_BUTTON.XUSB_GAMEPAD_Y,
+                    "lb": vg.XUSB_BUTTON.XUSB_GAMEPAD_LEFT_SHOULDER,
+                    "rb": vg.XUSB_BUTTON.XUSB_GAMEPAD_RIGHT_SHOULDER,
+                    "start": vg.XUSB_BUTTON.XUSB_GAMEPAD_START,
+                    "select": vg.XUSB_BUTTON.XUSB_GAMEPAD_BACK,
+                    "up": vg.XUSB_BUTTON.XUSB_GAMEPAD_DPAD_UP,
+                    "down": vg.XUSB_BUTTON.XUSB_GAMEPAD_DPAD_DOWN,
+                    "left": vg.XUSB_BUTTON.XUSB_GAMEPAD_DPAD_LEFT,
+                    "right": vg.XUSB_BUTTON.XUSB_GAMEPAD_DPAD_RIGHT,
+                }
+                for act, btn in btn_map.items():
+                    if act in pressed_actions:
+                        pad.press_button(btn)
+                if "lt" in pressed_actions:
+                    pad.left_trigger(255)
+                if "rt" in pressed_actions:
+                    pad.right_trigger(255)
+
+            # Sticks (Left Stick mirrored in x360/sony; Right Stick always active)
+            if self.profile != "tekken":
+                lx = (int("right" in pressed_actions) - int("left" in pressed_actions)) * 1.0
+                ly = (int("up" in pressed_actions) - int("down" in pressed_actions)) * 1.0
+                pad.left_joystick_float(lx, ly)
+            rx = (int("rs_right" in pressed_actions) - int("rs_left" in pressed_actions)) * 1.0
+            ry = (int("rs_up" in pressed_actions) - int("rs_down" in pressed_actions)) * 1.0
+            pad.right_joystick_float(rx, ry)
+            pad.update()
+
+        try:
+            ctx.set_filter(lambda d: d == self.kbd_id, _FILTER_KEY_ALL)
+            self.gamepad_mode = True
+            release_all()
+            self._status("gamepad", self.profile)
+            toggle_labels = " / ".join(format_key_name(k) for k in self._toggle_names if k) or "none"
+            self._log(f"[{self.name}] CONNECTED (gamepad, profile={self.profile})")
+            self._log(f"Press {toggle_labels} on Keyboard #{self.kbd_id} to toggle gamepad/passthrough.")
+
+            while not self._stop_event.is_set():
+                with self._mode_lock:
+                    pending = self._pending_mode
+                    self._pending_mode = None
+                if pending is not None and pending != self.gamepad_mode:
+                    self.gamepad_mode = pending
+                    if not self.gamepad_mode:
+                        release_all()
+                        self._status("passthrough", self.profile)
+                        self._log(f"[{self.name}] DISCONNECTED (passthrough)")
+                    else:
+                        self._status("gamepad", self.profile)
+                        self._log(f"[{self.name}] CONNECTED (gamepad, profile={self.profile})")
+
+                device = ctx.wait(100)
+                if not device:
+                    continue
+                stroke = ctx.receive(device)
+                if stroke is None:
+                    continue
+
+                if device != self.kbd_id:
+                    ctx.send(device, stroke)
+                    continue
+
+                sc = _stroke_key_id(stroke)
+                key_up = _is_key_up(stroke)
+
+                if sc in self._toggle_scs:
+                    if not key_up:
+                        now = time.monotonic()
+                        if now - last_toggle >= TOGGLE_COOLDOWN:
+                            last_toggle = now
+                            self.gamepad_mode = not self.gamepad_mode
+                            if not self.gamepad_mode:
+                                release_all()
+                                self._status("passthrough", self.profile)
+                                self._log(f"[{self.name}] DISCONNECTED (passthrough)")
+                            else:
+                                self._status("gamepad", self.profile)
+                                self._log(f"[{self.name}] CONNECTED (gamepad, profile={self.profile})")
+                    continue
+
+                if not self.gamepad_mode:
+                    ctx.send(device, stroke)
+                    continue
+
+                action = self._action_by_sc.get(sc)
+                if action is not None:
+                    if key_up:
+                        pressed_actions.discard(action)
+                    else:
+                        pressed_actions.add(action)
+                    sync_gamepad()
+        except Exception as exc:
+            self._log(f"[{self.name}] Error: {exc}")
+            self._status("error", str(exc))
+        finally:
+            try:
+                release_all()
+            except Exception:
+                pass
+            try:
+                ctx.destroy()
+            except Exception:
+                pass
+            self._status("stopped", "")
 
 
 class GamepadBridgeWorker(ControllerWorker):
-    pass
+    """Placeholder for physical gamepad bridging on Windows."""
+
+    def run(self) -> None:
+        msg = "Physical gamepad bridging is not needed on Windows (XInput/ViGEmBus is native)."
+        self._log(msg)
+        self._status("stopped", "")

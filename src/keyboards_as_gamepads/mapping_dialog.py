@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import sys
 
-from evdev import ecodes as e
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QKeyEvent, QMouseEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
@@ -110,17 +110,20 @@ for _fn in range(1, 25):
 
 
 def qt_event_to_evdev_name(event: QKeyEvent) -> str | None:
-    """Convert a QKeyEvent into a Linux evdev KEY_* name."""
-    # On Linux X11/Wayland, nativeScanCode - 8 usually equals the exact evdev keycode
-    # (distinguishing Left/Right modifiers and Numpad keys accurately).
-    scancode = event.nativeScanCode()
-    if scancode and scancode >= 8:
-        ev_code = scancode - 8
-        name = e.KEY.get(ev_code)
-        if isinstance(name, list):
-            return name[0]
-        if isinstance(name, str) and name.startswith("KEY_"):
-            return name
+    """Convert a QKeyEvent into a canonical KEY_* name."""
+    if sys.platform.startswith("linux"):
+        from evdev import ecodes as e
+
+        # On Linux X11/Wayland, nativeScanCode - 8 usually equals the exact evdev keycode
+        # (distinguishing Left/Right modifiers and Numpad keys accurately).
+        scancode = event.nativeScanCode()
+        if scancode and scancode >= 8:
+            ev_code = scancode - 8
+            name = e.KEY.get(ev_code)
+            if isinstance(name, list):
+                return name[0]
+            if isinstance(name, str) and name.startswith("KEY_"):
+                return name
 
     key = event.key()
     if key in _QT_KEY_TO_EVDEV:
