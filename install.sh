@@ -15,6 +15,7 @@ DESKTOP_PATH="$APPS_DIR/$APP_NAME.desktop"
 ICON_DEST="$ICON_DIR/$APP_NAME.svg"
 UDEV_RULE="/etc/udev/rules.d/99-uinput.rules"
 UDEV_CONTENT='KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"'
+UDEV_HIDRAW='SUBSYSTEM=="hidraw", GROUP="input", MODE="0660"'
 
 if [[ "$(uname -s)" != "Linux" ]]; then
   echo "Error: $APP_TITLE installer supports Linux only." >&2
@@ -58,7 +59,7 @@ if ! id -nG "$TARGET_USER" | tr ' ' '\n' | grep -qx "input"; then
   NEED_GROUP=true
 fi
 
-if [[ ! -f "$UDEV_RULE" ]] || ! grep -qxF "$UDEV_CONTENT" "$UDEV_RULE" 2>/dev/null; then
+if [[ ! -f "$UDEV_RULE" ]] || ! grep -qxF "$UDEV_CONTENT" "$UDEV_RULE" 2>/dev/null || ! grep -qxF "$UDEV_HIDRAW" "$UDEV_RULE" 2>/dev/null; then
   NEED_UDEV=true
 fi
 
@@ -82,7 +83,7 @@ if [[ "$NEED_GROUP" == true || "$NEED_UDEV" == true ]]; then
       ROOT_CMD="$ROOT_CMD; usermod -aG input '$TARGET_USER'"
     fi
     if [[ "$NEED_UDEV" == true ]]; then
-      ROOT_CMD="$ROOT_CMD; printf '%s\n' '$UDEV_CONTENT' > '$UDEV_RULE'; udevadm control --reload-rules; udevadm trigger"
+      ROOT_CMD="$ROOT_CMD; printf '%s\n%s\n' '$UDEV_CONTENT' '$UDEV_HIDRAW' > '$UDEV_RULE'; udevadm control --reload-rules; udevadm trigger"
     fi
 
     if command -v pkexec >/dev/null 2>&1 && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then

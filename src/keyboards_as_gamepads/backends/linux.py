@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import fcntl
 import os
 from pathlib import Path
 import re
@@ -188,7 +189,9 @@ def check_permissions(denied_paths: list[str]) -> str | None:
         return None
     cmd = (
         'sudo usermod -aG input "$USER" && '
-        "echo 'KERNEL==\"uinput\", GROUP=\"input\", MODE=\"0660\", OPTIONS+=\"static_node=uinput\"' "
+        "printf '%s\\n%s\\n' "
+        "'KERNEL==\"uinput\", GROUP=\"input\", MODE=\"0660\", OPTIONS+=\"static_node=uinput\"' "
+        "'SUBSYSTEM==\"hidraw\", GROUP=\"input\", MODE=\"0660\"' "
         "| sudo tee /etc/udev/rules.d/99-uinput.rules && "
         "sudo udevadm control --reload-rules && sudo udevadm trigger"
     )
@@ -658,6 +661,11 @@ class ControllerWorker:
                     release_passthrough(passthrough_ui, passthrough_pressed)
                 except OSError:
                     pass
+            for fd in hidraw_fds:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
             if dev is not None and is_grabbed:
                 try:
                     dev.ungrab()
@@ -684,6 +692,57 @@ def _scale_axis(value: int, src_min: int, src_max: int, dst_min: int, dst_max: i
     return int(round(dst_min + ratio * (dst_max - dst_min)))
 
 
+def _find_matching_hidraw(dev_path: str, phys: str) -> list[str]:
+    """Find /dev/hidraw* nodes belonging to the same physical HID device."""
+    matches: list[str] = []
+    event_name = Path(dev_path).name
+    sys_dev = Path(f"/sys/class/input/{event_name}/device")
+    try:
+        resolved = sys_dev.resolve()
+        for parent in (resolved, resolved.parent):
+            hidraw_dir = parent / "hidraw"
+            if hidraw_dir.is_dir():
+                for node in sorted(hidraw_dir.iterdir()):
+                    dev_node = f"/dev/{node.name}"
+                    if os.path.exists(dev_node) and dev_node not in matches:
+                        matches.append(dev_node)
+    except OSError:
+        pass
+
+    if not matches and phys:
+        for uevent in sorted(Path("/sys/class/hidraw").glob("hidraw*/device/uevent")):
+            try:
+                text = uevent.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            if f"HID_PHYS={phys}" in text:
+                dev_node = f"/dev/{uevent.parent.parent.name}"
+                if os.path.exists(dev_node) and dev_node not in matches:
+                    matches.append(dev_node)
+    return matches
+
+
+def _lock_hidraw_nodes(nodes: list[str]) -> tuple[list[int], list[str]]:
+    """Best-effort exclusive open + flock on hidraw nodes to hide raw pad from SDL/Wine."""
+    fds: list[int] = []
+    locked: list[str] = []
+    for node in nodes:
+        try:
+            fd = os.open(node, os.O_RDWR | os.O_NONBLOCK | os.O_EXCL)
+        except OSError:
+            try:
+                fd = os.open(node, os.O_RDONLY | os.O_NONBLOCK)
+            except OSError:
+                continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            pass
+        fds.append(fd)
+        locked.append(node)
+    return fds, locked
+
+
 class GamepadBridgeWorker:
     """Bridges any physical wired/wireless gamepad to a virtual X360 or DS4 pad."""
 
@@ -694,6 +753,7 @@ class GamepadBridgeWorker:
         profile: str = "x360",
         on_status: Callable[[str, str], None] | None = None,
         on_log: Callable[[str], None] | None = None,
+        blocked_inputs: list[str] | None = None,
     ) -> None:
         if profile not in PROFILES:
             raise ValueError(f"Unknown profile: {profile}")
@@ -705,6 +765,15 @@ class GamepadBridgeWorker:
         self._on_log = on_log
         self._stop_event = threading.Event()
         self.gamepad_mode = True
+        self._blocked_keys: set[int] = set()
+        self._blocked_axes: set[int] = set()
+        for item in blocked_inputs or ():
+            code = e.ecodes.get(item)
+            if isinstance(code, int):
+                if item.startswith("ABS_"):
+                    self._blocked_axes.add(code)
+                else:
+                    self._blocked_keys.add(code)
 
     def _log(self, msg: str) -> None:
         if self._on_log is not None:
@@ -742,9 +811,13 @@ class GamepadBridgeWorker:
     ) -> None:
         active = set(dev.active_keys())
         for src_code, dst_code in GAMEPAD_BUTTON_MAP.items():
-            virtual.write(e.EV_KEY, dst_code, int(src_code in active))
+            val = 0 if src_code in self._blocked_keys else int(src_code in active)
+            virtual.write(e.EV_KEY, dst_code, val)
 
         for axis in STICKS + TRIGGERS + HAT:
+            if axis in self._blocked_axes:
+                virtual.write(e.EV_ABS, axis, self.profile_cfg["stick_range"][1] if axis in STICKS else 0)
+                continue
             if axis in src_ranges:
                 try:
                     raw = dev.absinfo(axis).value
@@ -772,6 +845,7 @@ class GamepadBridgeWorker:
         dev = None
         virtual = None
         is_grabbed = False
+        hidraw_fds: list[int] = []
         phys_base = make_phys(self.name)
 
         try:
@@ -794,9 +868,13 @@ class GamepadBridgeWorker:
 
             dev.grab()
             is_grabbed = True
+            hidraw_nodes = _find_matching_hidraw(self.dev_path, dev.phys or "")
+            hidraw_fds, locked_nodes = _lock_hidraw_nodes(hidraw_nodes)
             self._sync_state(dev, virtual, src_ranges, has_analog_triggers)
             self._status("bridged", self.profile)
             self._log(f"[{self.name}] BRIDGED ({dev.name} -> profile={self.profile})")
+            if locked_nodes:
+                self._log(f"[{self.name}] Locked hidraw: {', '.join(locked_nodes)}")
 
             with selectors.DefaultSelector() as selector:
                 selector.register(dev, selectors.EVENT_READ)
@@ -811,6 +889,8 @@ class GamepadBridgeWorker:
 
                     for event in events:
                         if event.type == e.EV_KEY:
+                            if event.code in self._blocked_keys:
+                                continue
                             if event.code in GAMEPAD_BUTTON_MAP:
                                 virtual.write(e.EV_KEY, GAMEPAD_BUTTON_MAP[event.code], event.value)
                             elif event.code in DIGITAL_TRIGGER_TO_AXIS:
@@ -820,6 +900,8 @@ class GamepadBridgeWorker:
                                 if self.profile_cfg["digital_triggers"]:
                                     virtual.write(e.EV_KEY, event.code, int(bool(event.value)))
                         elif event.type == e.EV_ABS and event.code in STICKS + TRIGGERS + HAT:
+                            if event.code in self._blocked_axes:
+                                continue
                             mapped = self._map_axis(event.code, event.value, src_ranges)
                             virtual.write(e.EV_ABS, event.code, mapped)
                             if self.profile_cfg["digital_triggers"] and event.code in TRIGGER_BUTTONS:
@@ -843,6 +925,11 @@ class GamepadBridgeWorker:
             if virtual is not None:
                 try:
                     release_gamepad(virtual, self.profile_cfg)
+                except OSError:
+                    pass
+            for fd in hidraw_fds:
+                try:
+                    os.close(fd)
                 except OSError:
                     pass
             if dev is not None and is_grabbed:

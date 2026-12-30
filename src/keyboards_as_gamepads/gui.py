@@ -34,10 +34,13 @@ from PySide6.QtWidgets import (
 
 from .backends import get_backend
 from .backends.base import DeviceInfo
+from .block_dialog import BlockInputsDialog
 from .config import (
     PROFILE_NAMES,
     format_key_name,
+    load_blocked_inputs,
     load_player_bindings,
+    save_blocked_inputs,
     save_player_bindings,
 )
 from .mapping_dialog import MappingDialog
@@ -78,6 +81,7 @@ class ControllerThread(QThread):
         profile: str,
         bindings: dict[str, str] | None = None,
         toggle_keys: list[str] | None = None,
+        blocked_inputs: list[str] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -88,6 +92,7 @@ class ControllerThread(QThread):
                 profile=profile,
                 on_status=lambda state, detail: self.status_changed.emit(state, detail),
                 on_log=lambda msg: self.log_message.emit(msg),
+                blocked_inputs=blocked_inputs,
             )
         else:
             self.worker = _BACKEND.ControllerWorker(
@@ -205,6 +210,7 @@ class PlayerCardWidget(QFrame):
         self.is_gamepad = dev.kind == "gamepad"
         self._config_key = dev.by_id or dev.name
         self._bindings, self._toggle_keys = load_player_bindings(self._config_key)
+        self._blocked_inputs = load_blocked_inputs(self._config_key)
         self._thread: ControllerThread | None = None
         self._state = "stopped"
 
@@ -264,11 +270,10 @@ class PlayerCardWidget(QFrame):
         self.status_badge.setObjectName("StatusStopped")
         controls.addWidget(self.status_badge)
 
-        # Configure button mapping (keyboard only)
-        self.map_btn = QPushButton("Map Keys")
+        # Configure button mapping (keyboard) or block faulty inputs (controller)
+        self.map_btn = QPushButton("Block Keys" if self.is_gamepad else "Map Keys")
         self.map_btn.setObjectName("SecondaryButton")
-        self.map_btn.setFixedSize(88, 32)
-        self.map_btn.setVisible(not self.is_gamepad)
+        self.map_btn.setFixedSize(92, 32)
         self.map_btn.clicked.connect(self._on_open_mapping)
         controls.addWidget(self.map_btn)
 
@@ -326,6 +331,16 @@ class PlayerCardWidget(QFrame):
 
     def _on_open_mapping(self) -> None:
         player_name = self.name_edit.text().strip() or self.dev.name
+        if self.is_gamepad:
+            dlg = BlockInputsDialog(player_name, self.dev.path, self._blocked_inputs, parent=self)
+            if dlg.exec():
+                self._blocked_inputs = dlg.result_blocked()
+                save_blocked_inputs(self._config_key, self._blocked_inputs)
+                self.log_message.emit(
+                    f"[{player_name}] Saved blocked inputs: {', '.join(self._blocked_inputs) or 'none'}."
+                )
+            return
+
         dlg = MappingDialog(player_name, self._bindings, self._toggle_keys, parent=self)
         if dlg.exec():
             self._bindings, self._toggle_keys = dlg.result_bindings()
@@ -362,7 +377,7 @@ class PlayerCardWidget(QFrame):
         elif state == "error":
             self._set_badge_style("ERROR", "StatusError", detail)
             self.mode_btn.setEnabled(False)
-            self.map_btn.setEnabled(not self.is_gamepad)
+            self.map_btn.setEnabled(True)
             self._set_start_btn("Start", "PrimaryButton")
             self.name_edit.setEnabled(True)
             self.profile_combo.setEnabled(True)
@@ -370,7 +385,7 @@ class PlayerCardWidget(QFrame):
             self._set_badge_style("STOPPED", "StatusStopped")
             self.mode_btn.setText("Passthrough")
             self.mode_btn.setEnabled(False)
-            self.map_btn.setEnabled(not self.is_gamepad)
+            self.map_btn.setEnabled(True)
             self._set_start_btn("Start", "PrimaryButton")
             self.name_edit.setEnabled(True)
             self.profile_combo.setEnabled(True)
@@ -388,6 +403,7 @@ class PlayerCardWidget(QFrame):
             profile,
             bindings=self._bindings,
             toggle_keys=self._toggle_keys,
+            blocked_inputs=self._blocked_inputs,
             parent=self,
         )
         thread.status_changed.connect(self._on_status_changed)

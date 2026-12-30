@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "keyboards-as-gamepads"
-version = "0.2.0"
+version = "0.3.0"
 description = "Turn multiple physical keyboards and controllers into virtual Xbox 360 or DualShock 4 gamepads."
 readme = "README.md"
 requires-python = ">=3.10"
