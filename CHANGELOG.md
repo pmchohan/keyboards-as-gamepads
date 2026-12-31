@@ -2,6 +2,20 @@
 
 All notable changes to **Keyboards as Gamepads** are documented in this file.
 
+## [v1.2b] (0.4.0) - 2026-12-30
+
+### Added
+- **Fix Permissions** button in the Linux permission banner with graphical password prompt (`pkexec` + dark-themed Qt password dialog fallback).
+
+### Changed
+- Replaced the green card background highlight with a **subtle golden outer glow** (`380 ms`) and extended live input glow to **Player cards** as well as Available devices (filtering out blocked inputs).
+- Styled `QDialog`, `QMessageBox`, and `QInputDialog` with the dark theme so all popups are readable.
+
+### Fixed
+- Fixed `NameError: name 'hidraw_fds' is not defined` when stopping a keyboard player on Linux.
+- Fixed `OSError: [Errno 19] No such device` crash in `DeviceMonitor` when a device disconnects while stopped.
+- Ignored already-blocked inputs in the `Block Keys` dialog so drifting axes don't drown out other inputs.
+
 ## [v1.1b] (0.3.0) - 2026-12-30
 
 ### Added

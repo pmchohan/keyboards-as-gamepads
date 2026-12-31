@@ -129,9 +129,25 @@ GAMEPAD_BUTTON_MAP = {
     e.BTN_MODE: e.BTN_MODE,
     e.BTN_THUMBL: e.BTN_THUMBL,
     e.BTN_THUMBR: e.BTN_THUMBR,
+    # Generic HID / DragonRise USB joystick buttons (0x120-0x12b)
+    e.BTN_TRIGGER: e.BTN_NORTH,
+    e.BTN_THUMB: e.BTN_EAST,
+    e.BTN_THUMB2: e.BTN_SOUTH,
+    e.BTN_TOP: e.BTN_WEST,
+    e.BTN_TOP2: e.BTN_TL,
+    e.BTN_PINKIE: e.BTN_TR,
+    e.BTN_BASE3: e.BTN_SELECT,
+    e.BTN_BASE4: e.BTN_START,
+    e.BTN_BASE5: e.BTN_THUMBL,
+    e.BTN_BASE6: e.BTN_THUMBR,
 }
 
-DIGITAL_TRIGGER_TO_AXIS = {e.BTN_TL2: e.ABS_Z, e.BTN_TR2: e.ABS_RZ}
+DIGITAL_TRIGGER_TO_AXIS = {
+    e.BTN_TL2: e.ABS_Z,
+    e.BTN_TR2: e.ABS_RZ,
+    e.BTN_BASE: e.ABS_Z,
+    e.BTN_BASE2: e.ABS_RZ,
+}
 
 
 def key_code_from_name(key_name: str | None) -> int | None:
@@ -436,7 +452,7 @@ class DeviceMonitor:
                         dev = key.fileobj
                         path = key.data
                         try:
-                            events = dev.read()
+                            events = list(dev.read())
                         except BlockingIOError:
                             continue
                         except OSError:
@@ -481,6 +497,7 @@ class ControllerWorker:
         on_log: Callable[[str], None] | None = None,
         bindings: dict[str, str] | None = None,
         toggle_keys: list[str] | None = None,
+        on_activity: Callable[[str, str], None] | None = None,
     ) -> None:
         if profile not in PROFILES:
             raise ValueError(f"Unknown profile: {profile}")
@@ -490,6 +507,7 @@ class ControllerWorker:
         self.profile_cfg = PROFILES[profile]
         self._on_status = on_status
         self._on_log = on_log
+        self._on_activity = on_activity
         self._keymap, self._dir_codes, self._rs_codes = build_keymap(bindings)
         self._dir_key_set = set(self._dir_codes.values())
         self._rs_key_set = set(self._rs_codes.values())
@@ -600,6 +618,8 @@ class ControllerWorker:
 
                         if event.code in self._toggle_codes:
                             if event.value == 1:
+                                if self._on_activity is not None:
+                                    self._on_activity(self.kbd_path, "")
                                 now = time.monotonic()
                                 if now - last_toggle < TOGGLE_COOLDOWN:
                                     continue
@@ -618,6 +638,8 @@ class ControllerWorker:
                                 continue
                             if event.value == 1:
                                 gamepad_pressed.add(event.code)
+                                if self._on_activity is not None:
+                                    self._on_activity(self.kbd_path, "")
                             elif event.value == 0:
                                 gamepad_pressed.discard(event.code)
 
@@ -635,6 +657,8 @@ class ControllerWorker:
                         else:
                             if event.value == 1:
                                 passthrough_pressed.add(event.code)
+                                if self._on_activity is not None:
+                                    self._on_activity(self.kbd_path, "")
                             elif event.value == 0:
                                 passthrough_pressed.discard(event.code)
                             passthrough_ui.write(e.EV_KEY, event.code, event.value)
@@ -659,11 +683,6 @@ class ControllerWorker:
             if passthrough_ui is not None:
                 try:
                     release_passthrough(passthrough_ui, passthrough_pressed)
-                except OSError:
-                    pass
-            for fd in hidraw_fds:
-                try:
-                    os.close(fd)
                 except OSError:
                     pass
             if dev is not None and is_grabbed:
@@ -754,6 +773,8 @@ class GamepadBridgeWorker:
         on_status: Callable[[str, str], None] | None = None,
         on_log: Callable[[str], None] | None = None,
         blocked_inputs: list[str] | None = None,
+        blocked_replacements: dict[str, str] | None = None,
+        on_activity: Callable[[str, str], None] | None = None,
     ) -> None:
         if profile not in PROFILES:
             raise ValueError(f"Unknown profile: {profile}")
@@ -763,6 +784,7 @@ class GamepadBridgeWorker:
         self.profile_cfg = PROFILES[profile]
         self._on_status = on_status
         self._on_log = on_log
+        self._on_activity = on_activity
         self._stop_event = threading.Event()
         self.gamepad_mode = True
         self._blocked_keys: set[int] = set()
@@ -774,6 +796,14 @@ class GamepadBridgeWorker:
                     self._blocked_axes.add(code)
                 else:
                     self._blocked_keys.add(code)
+        self._replacements: dict[tuple[int, int], tuple[int, int]] = {}
+        for target_name, src_name in (blocked_replacements or {}).items():
+            t_code = e.ecodes.get(target_name)
+            s_code = e.ecodes.get(src_name)
+            if isinstance(t_code, int) and isinstance(s_code, int):
+                t_type = e.EV_ABS if target_name.startswith("ABS_") else e.EV_KEY
+                s_type = e.EV_ABS if src_name.startswith("ABS_") else e.EV_KEY
+                self._replacements[(s_type, s_code)] = (t_type, t_code)
 
     def _log(self, msg: str) -> None:
         if self._on_log is not None:
@@ -855,7 +885,17 @@ class GamepadBridgeWorker:
             for axis, info in abs_caps:
                 if axis in STICKS + TRIGGERS + HAT:
                     src_ranges[axis] = (info.min, info.max)
-            has_analog_triggers = e.ABS_Z in src_ranges or e.ABS_RZ in src_ranges
+            is_generic_rs = (
+                (e.ABS_Z in src_ranges and e.ABS_RZ in src_ranges)
+                and (
+                    (e.ABS_RX not in src_ranges and e.ABS_RY not in src_ranges)
+                    or e.BTN_BASE in dev_keys
+                    or e.BTN_BASE2 in dev_keys
+                    or e.BTN_TRIGGER in dev_keys
+                )
+            )
+            has_analog_triggers = (e.ABS_Z in src_ranges or e.ABS_RZ in src_ranges) and not is_generic_rs
+            axis_remap = {e.ABS_Z: e.ABS_RX, e.ABS_RZ: e.ABS_RY} if is_generic_rs else {}
 
             virtual = UInput(
                 self.profile_cfg["cap"],
@@ -891,6 +931,23 @@ class GamepadBridgeWorker:
                         if event.type == e.EV_KEY:
                             if event.code in self._blocked_keys:
                                 continue
+                            if (e.EV_KEY, event.code) in self._replacements:
+                                dst_type, dst_code = self._replacements[(e.EV_KEY, event.code)]
+                                if event.value == 1 and self._on_activity is not None:
+                                    self._on_activity(self.dev_path, "")
+                                if dst_type == e.EV_KEY:
+                                    virtual.write(e.EV_KEY, GAMEPAD_BUTTON_MAP.get(dst_code, dst_code), event.value)
+                                elif dst_type == e.EV_ABS:
+                                    if dst_code in TRIGGERS:
+                                        virtual.write(e.EV_ABS, dst_code, 255 if event.value else 0)
+                                        if self.profile_cfg["digital_triggers"] and dst_code in TRIGGER_BUTTONS:
+                                            virtual.write(e.EV_KEY, TRIGGER_BUTTONS[dst_code], int(bool(event.value)))
+                                    elif dst_code in STICKS:
+                                        _, center, amax = self.profile_cfg["stick_range"]
+                                        virtual.write(e.EV_ABS, dst_code, amax if event.value else center)
+                                continue
+                            if event.value == 1 and self._on_activity is not None:
+                                self._on_activity(self.dev_path, "")
                             if event.code in GAMEPAD_BUTTON_MAP:
                                 virtual.write(e.EV_KEY, GAMEPAD_BUTTON_MAP[event.code], event.value)
                             elif event.code in DIGITAL_TRIGGER_TO_AXIS:
@@ -902,10 +959,36 @@ class GamepadBridgeWorker:
                         elif event.type == e.EV_ABS and event.code in STICKS + TRIGGERS + HAT:
                             if event.code in self._blocked_axes:
                                 continue
-                            mapped = self._map_axis(event.code, event.value, src_ranges)
-                            virtual.write(e.EV_ABS, event.code, mapped)
-                            if self.profile_cfg["digital_triggers"] and event.code in TRIGGER_BUTTONS:
-                                virtual.write(e.EV_KEY, TRIGGER_BUTTONS[event.code], int(mapped > 10))
+                            dst_axis = axis_remap.get(event.code, event.code)
+                            if dst_axis != event.code:
+                                # Generic HID right stick (ABS_Z/ABS_RZ -> ABS_RX/ABS_RY)
+                                raw_min, raw_max = src_ranges.get(event.code, (0, 255))
+                                stick_min, stick_center, stick_max = self.profile_cfg["stick_range"]
+                                mapped = _scale(event.value, raw_min, raw_max, stick_min, stick_max)
+                            else:
+                                mapped = self._map_axis(event.code, event.value, src_ranges)
+                            if (e.EV_ABS, event.code) in self._replacements:
+                                dst_type, dst_code = self._replacements[(e.EV_ABS, event.code)]
+                                if dst_type == e.EV_ABS:
+                                    virtual.write(e.EV_ABS, dst_code, mapped)
+                                    if self.profile_cfg["digital_triggers"] and dst_code in TRIGGER_BUTTONS:
+                                        virtual.write(e.EV_KEY, TRIGGER_BUTTONS[dst_code], int(mapped > 10))
+                                elif dst_type == e.EV_KEY:
+                                    pressed = int(mapped > 64) if event.code in TRIGGERS else int(abs(mapped) > 10000)
+                                    virtual.write(e.EV_KEY, GAMEPAD_BUTTON_MAP.get(dst_code, dst_code), pressed)
+                                continue
+                            if self._on_activity is not None:
+                                if dst_axis in HAT and event.value != 0:
+                                    self._on_activity(self.dev_path, "")
+                                elif dst_axis in TRIGGERS and mapped > 64:
+                                    self._on_activity(self.dev_path, "")
+                                elif dst_axis in STICKS:
+                                    _, center, amax = self.profile_cfg["stick_range"]
+                                    if abs(mapped - center) > max(1, amax - center) * 0.25:
+                                        self._on_activity(self.dev_path, "")
+                            virtual.write(e.EV_ABS, dst_axis, mapped)
+                            if self.profile_cfg["digital_triggers"] and dst_axis in TRIGGER_BUTTONS:
+                                virtual.write(e.EV_KEY, TRIGGER_BUTTONS[dst_axis], int(mapped > 10))
                         elif event.type == e.EV_SYN and event.code == e.SYN_REPORT:
                             virtual.syn()
                         elif event.type == e.EV_SYN and event.code == e.SYN_DROPPED:

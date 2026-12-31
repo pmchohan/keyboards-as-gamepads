@@ -7,6 +7,7 @@ from datetime import datetime
 import os
 from pathlib import Path
 import selectors
+import subprocess
 import sys
 import threading
 import time
@@ -14,15 +15,18 @@ import time
 import evdev
 from evdev import ecodes as e
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QFrame,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -39,14 +43,16 @@ from .config import (
     PROFILE_NAMES,
     format_key_name,
     load_blocked_inputs,
+    load_blocked_replacements,
     load_player_bindings,
     save_blocked_inputs,
+    save_blocked_replacements,
     save_player_bindings,
 )
 from .mapping_dialog import MappingDialog
 
 _BACKEND = get_backend()
-HIGHLIGHT_MS = 1200
+HIGHLIGHT_MS = 380
 
 
 class DeviceMonitorThread(QThread):
@@ -73,6 +79,7 @@ class ControllerThread(QThread):
 
     status_changed = Signal(str, str)  # (state, detail)
     log_message = Signal(str)
+    device_activity = Signal(str, str)  # (device_path, input_label)
 
     def __init__(
         self,
@@ -82,6 +89,7 @@ class ControllerThread(QThread):
         bindings: dict[str, str] | None = None,
         toggle_keys: list[str] | None = None,
         blocked_inputs: list[str] | None = None,
+        blocked_replacements: dict[str, str] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -93,6 +101,8 @@ class ControllerThread(QThread):
                 on_status=lambda state, detail: self.status_changed.emit(state, detail),
                 on_log=lambda msg: self.log_message.emit(msg),
                 blocked_inputs=blocked_inputs,
+                blocked_replacements=blocked_replacements,
+                on_activity=lambda path, label: self.device_activity.emit(path, label),
             )
         else:
             self.worker = _BACKEND.ControllerWorker(
@@ -103,6 +113,7 @@ class ControllerThread(QThread):
                 on_log=lambda msg: self.log_message.emit(msg),
                 bindings=bindings,
                 toggle_keys=toggle_keys,
+                on_activity=lambda path, label: self.device_activity.emit(path, label),
             )
 
     def run(self) -> None:
@@ -127,6 +138,13 @@ class DeviceCardWidget(QFrame):
         self.setObjectName("DeviceCard")
         self.setProperty("active", False)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        self._glow = QGraphicsDropShadowEffect(self)
+        self._glow.setBlurRadius(18)
+        self._glow.setOffset(0, 0)
+        self._glow.setColor(QColor(251, 191, 36, 130))
+        self._glow.setEnabled(False)
+        self.setGraphicsEffect(self._glow)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 9, 12, 9)
@@ -181,6 +199,7 @@ class DeviceCardWidget(QFrame):
 
         if self._active != active:
             self._active = active
+            self._glow.setEnabled(active)
             self.setProperty("active", active)
             self.style().unpolish(self)
             self.style().polish(self)
@@ -211,10 +230,20 @@ class PlayerCardWidget(QFrame):
         self._config_key = dev.by_id or dev.name
         self._bindings, self._toggle_keys = load_player_bindings(self._config_key)
         self._blocked_inputs = load_blocked_inputs(self._config_key)
+        self._blocked_replacements = load_blocked_replacements(self._config_key)
         self._thread: ControllerThread | None = None
         self._state = "stopped"
+        self._active = False
 
         self.setObjectName("PlayerCard")
+        self.setProperty("active", False)
+
+        self._glow = QGraphicsDropShadowEffect(self)
+        self._glow.setBlurRadius(18)
+        self._glow.setOffset(0, 0)
+        self._glow.setColor(QColor(251, 191, 36, 130))
+        self._glow.setEnabled(False)
+        self.setGraphicsEffect(self._glow)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
@@ -305,6 +334,14 @@ class PlayerCardWidget(QFrame):
 
         self._apply_state("stopped")
 
+    def set_activity(self, active: bool) -> None:
+        if self._active != active:
+            self._active = active
+            self._glow.setEnabled(active)
+            self.setProperty("active", active)
+            self.style().unpolish(self)
+            self.style().polish(self)
+
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.isRunning()
 
@@ -332,12 +369,21 @@ class PlayerCardWidget(QFrame):
     def _on_open_mapping(self) -> None:
         player_name = self.name_edit.text().strip() or self.dev.name
         if self.is_gamepad:
-            dlg = BlockInputsDialog(player_name, self.dev.path, self._blocked_inputs, parent=self)
+            dlg = BlockInputsDialog(
+                player_name,
+                self.dev.path,
+                self._blocked_inputs,
+                blocked_replacements=self._blocked_replacements,
+                parent=self,
+            )
             if dlg.exec():
                 self._blocked_inputs = dlg.result_blocked()
+                self._blocked_replacements = dlg.result_replacements()
                 save_blocked_inputs(self._config_key, self._blocked_inputs)
+                save_blocked_replacements(self._config_key, self._blocked_replacements)
                 self.log_message.emit(
-                    f"[{player_name}] Saved blocked inputs: {', '.join(self._blocked_inputs) or 'none'}."
+                    f"[{player_name}] Saved blocked inputs: {', '.join(self._blocked_inputs) or 'none'}"
+                    + (f" (replacements: {self._blocked_replacements})" if self._blocked_replacements else ".")
                 )
             return
 
@@ -404,10 +450,12 @@ class PlayerCardWidget(QFrame):
             bindings=self._bindings,
             toggle_keys=self._toggle_keys,
             blocked_inputs=self._blocked_inputs,
+            blocked_replacements=self._blocked_replacements,
             parent=self,
         )
         thread.status_changed.connect(self._on_status_changed)
         thread.log_message.connect(self.log_message.emit)
+        thread.device_activity.connect(lambda _path, _label: self.window()._on_device_activity(self.dev.path, ""))
         thread.finished.connect(self._on_thread_finished)
         self._thread = thread
         thread.start()
@@ -519,10 +567,22 @@ class MainWindow(QMainWindow):
         root.addLayout(header)
 
         # --- Permission Banner ---
-        self.perm_banner = QLabel()
+        self.perm_banner = QFrame()
         self.perm_banner.setObjectName("PermBanner")
-        self.perm_banner.setWordWrap(True)
-        self.perm_banner.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        perm_layout = QHBoxLayout(self.perm_banner)
+        perm_layout.setContentsMargins(10, 8, 10, 8)
+        perm_layout.setSpacing(10)
+        self.perm_label = QLabel()
+        self.perm_label.setWordWrap(True)
+        self.perm_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.perm_label.setStyleSheet("background: transparent; border: none; color: #fde68a;")
+        perm_layout.addWidget(self.perm_label, stretch=1)
+        self.fix_perm_btn = QPushButton("Fix Permissions")
+        self.fix_perm_btn.setObjectName("PrimaryButton")
+        self.fix_perm_btn.setFixedHeight(32)
+        self.fix_perm_btn.clicked.connect(self._fix_permissions_clicked)
+        self.fix_perm_btn.setVisible(sys.platform.startswith("linux"))
+        perm_layout.addWidget(self.fix_perm_btn)
         self.perm_banner.setVisible(False)
         root.addWidget(self.perm_banner)
 
@@ -636,7 +696,7 @@ class MainWindow(QMainWindow):
     def _apply_styles(self) -> None:
         self.setStyleSheet(
             """
-            #AppRoot, QMainWindow {
+            #AppRoot, QMainWindow, QDialog, QMessageBox, QInputDialog {
                 background-color: #0b1220;
                 color: #e2e8f0;
             }
@@ -696,13 +756,17 @@ class MainWindow(QMainWindow):
                 background-color: #1b2942;
             }
             #DeviceCard[active="true"] {
-                background-color: #0d3326;
-                border: 1px solid #22c55e;
+                background-color: #1b273c;
+                border: 1px solid #f59e0b;
             }
             #PlayerCard {
                 background-color: #172338;
                 border: 1px solid #2a3a54;
                 border-radius: 8px;
+            }
+            #PlayerCard[active="true"] {
+                background-color: #1b273c;
+                border: 1px solid #f59e0b;
             }
             #DeviceName {
                 font-size: 13px;
@@ -723,9 +787,9 @@ class MainWindow(QMainWindow):
                 font-weight: 600;
             }
             #ActivityLive {
-                background-color: #16a34a;
-                color: #ecfdf5;
-                border: 1px solid #4ade80;
+                background-color: #2a200c;
+                color: #fcd34d;
+                border: 1px solid #f59e0b;
                 border-radius: 6px;
                 padding: 4px 6px;
                 font-size: 11px;
@@ -951,10 +1015,69 @@ class MainWindow(QMainWindow):
     def _check_permissions(self, denied_events: list[str]) -> None:
         msg = _BACKEND.check_permissions(denied_events)
         if msg:
-            self.perm_banner.setText(msg)
+            self.perm_label.setText(msg)
             self.perm_banner.setVisible(True)
         else:
             self.perm_banner.setVisible(False)
+
+    def _fix_permissions_clicked(self) -> None:
+        user = os.environ.get("USER") or os.getlogin()
+        cmd = (
+            f'usermod -aG input "{user}" && '
+            "printf '%s\\n%s\\n' "
+            '\'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"\' '
+            '\'SUBSYSTEM=="hidraw", GROUP="input", MODE="0660"\' '
+            "> /etc/udev/rules.d/99-uinput.rules && "
+            "udevadm control --reload-rules && udevadm trigger && modprobe uinput"
+        )
+        try:
+            proc = subprocess.run(
+                ["pkexec", "sh", "-c", cmd],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                start_new_session=True,
+            )
+        except FileNotFoundError:
+            proc = None
+
+        if proc is None or proc.returncode != 0:
+            # Fallback to a native Qt password dialog + sudo -S (works even without a graphical Polkit agent)
+            if proc is not None and proc.returncode == 126 and "dismissed" in (proc.stderr or "").lower():
+                self._append_log("Permission setup was cancelled.")
+                return
+            password, ok = QInputDialog.getText(
+                self,
+                "Administrator Password Required",
+                "Enter your sudo password to configure input permissions:",
+                QLineEdit.EchoMode.Password,
+            )
+            if not ok or not password:
+                self._append_log("Permission setup was cancelled.")
+                return
+            proc = subprocess.run(
+                ["sudo", "-S", "sh", "-c", cmd],
+                input=password + "\n",
+                capture_output=True,
+                text=True,
+            )
+
+        if proc.returncode == 0:
+            self._append_log("Permissions updated. Log out and back in (or reboot) if input devices still require access.")
+            QMessageBox.information(
+                self,
+                "Permissions Updated",
+                "Input group and udev rules have been configured.\n\n"
+                "Please log out and back in (or reboot if your desktop session keeps background processes alive) for the 'input' group to take effect.",
+            )
+            self.refresh_devices()
+        else:
+            err = (proc.stderr or proc.stdout or "").strip()
+            QMessageBox.warning(
+                self,
+                "Permission Setup Failed",
+                f"Command exited with code {proc.returncode}.\n{err}",
+            )
 
     def _rebuild_available_list(self) -> None:
         # Clear existing device cards.
@@ -979,7 +1102,7 @@ class MainWindow(QMainWindow):
         else:
             self.empty_avail_lbl.setVisible(False)
 
-        self._monitor.set_paths([d.path for d in available if d.path not in self._running_paths])
+        self._monitor.set_paths([d.path for d in self._all_devices if d.path not in self._running_paths])
         self._update_summary()
 
     def refresh_devices(self) -> None:
@@ -993,11 +1116,19 @@ class MainWindow(QMainWindow):
         self._append_log(f"Detected {kbd_count} keyboard(s) and {pad_count} controller(s).")
 
     def _on_device_activity(self, path: str, label: str) -> None:
+        matched = False
         card = self._device_cards.get(path)
-        if card is None:
-            return
-        self._last_hit[path] = time.monotonic()
-        card.set_activity(label)
+        if card is not None:
+            card.set_activity(label)
+            matched = True
+        for player in self._player_cards:
+            if player.dev.path == path:
+                if label and label in player._blocked_inputs:
+                    continue
+                player.set_activity(True)
+                matched = True
+        if matched:
+            self._last_hit[path] = time.monotonic()
 
     def _update_highlights(self) -> None:
         now = time.monotonic()
@@ -1007,6 +1138,9 @@ class MainWindow(QMainWindow):
             card = self._device_cards.get(path)
             if card is not None:
                 card.set_activity(None)
+            for player in self._player_cards:
+                if player.dev.path == path:
+                    player.set_activity(False)
 
     def _add_device_as_player(self, dev: DeviceInfo) -> None:
         if dev.path in self._assigned_paths:
@@ -1035,7 +1169,7 @@ class MainWindow(QMainWindow):
             self._running_paths.add(path)
         else:
             self._running_paths.discard(path)
-        avail_paths = [d.path for d in self._all_devices if d.path not in self._assigned_paths and d.path not in self._running_paths]
+        avail_paths = [d.path for d in self._all_devices if d.path not in self._running_paths]
         self._monitor.set_paths(avail_paths)
 
     def _on_remove_player(self, player: PlayerCardWidget) -> None:

@@ -134,3 +134,22 @@ def save_blocked_inputs(config_key: str, blocked_inputs: list[str]) -> None:
     entry["blocked_inputs"] = sorted(set(blocked_inputs))
     all_data[config_key] = entry
     CONFIG_PATH.write_text(json.dumps(all_data, indent=2) + "\n", encoding="utf-8")
+
+
+def load_blocked_replacements(config_key: str) -> dict[str, str]:
+    data = load_all_bindings().get(config_key, {})
+    raw = data.get("blocked_replacements")
+    if isinstance(raw, dict):
+        return {str(k): str(v) for k, v in raw.items() if isinstance(k, str) and isinstance(v, str)}
+    return {}
+
+
+def save_blocked_replacements(config_key: str, replacements: dict[str, str]) -> None:
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    all_data = load_all_bindings()
+    entry = all_data.get(config_key, {})
+    if not isinstance(entry, dict):
+        entry = {}
+    entry["blocked_replacements"] = dict(replacements)
+    all_data[config_key] = entry
+    CONFIG_PATH.write_text(json.dumps(all_data, indent=2) + "\n", encoding="utf-8")

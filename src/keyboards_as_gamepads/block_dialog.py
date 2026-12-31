@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListWidget,
+    QListWidgetItem,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -42,15 +43,18 @@ class BlockInputsDialog(QDialog):
         player_name: str,
         dev_path: str,
         blocked_inputs: list[str],
+        blocked_replacements: dict[str, str] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"Block Faulty Inputs — {player_name}")
-        self.resize(520, 420)
+        self.resize(560, 420)
         self.setModal(True)
 
         self._blocked = sorted(set(blocked_inputs))
+        self._replacements: dict[str, str] = dict(blocked_replacements or {})
         self._detected: str | None = None
+        self._assigning_for: str | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 14, 16, 14)
@@ -96,6 +100,14 @@ class BlockInputsDialog(QDialog):
         list_header = QHBoxLayout()
         list_title = QLabel("Blocked Inputs")
         list_title.setObjectName("SectionTitle")
+        self.replace_btn = QPushButton("Set Replacement")
+        self.replace_btn.setObjectName("SecondaryBtn")
+        self.replace_btn.setFixedHeight(28)
+        self.replace_btn.clicked.connect(self._start_assign_replacement)
+        self.clear_replace_btn = QPushButton("Clear Replacement")
+        self.clear_replace_btn.setObjectName("SecondaryBtn")
+        self.clear_replace_btn.setFixedHeight(28)
+        self.clear_replace_btn.clicked.connect(self._clear_replacement)
         unblock_btn = QPushButton("Unblock Selected")
         unblock_btn.setObjectName("SecondaryBtn")
         unblock_btn.setFixedHeight(28)
@@ -106,6 +118,8 @@ class BlockInputsDialog(QDialog):
         clear_btn.clicked.connect(self._clear_all)
         list_header.addWidget(list_title)
         list_header.addStretch(1)
+        list_header.addWidget(self.replace_btn)
+        list_header.addWidget(self.clear_replace_btn)
         list_header.addWidget(unblock_btn)
         list_header.addWidget(clear_btn)
         list_layout.addLayout(list_header)
@@ -168,19 +182,52 @@ class BlockInputsDialog(QDialog):
     def result_blocked(self) -> list[str]:
         return list(self._blocked)
 
+    def result_replacements(self) -> dict[str, str]:
+        return {k: v for k, v in self._replacements.items() if k in self._blocked}
+
+    def _selected_blocked_key(self) -> str | None:
+        items = self.list_widget.selectedItems()
+        if not items:
+            return None
+        return str(items[0].data(Qt.ItemDataRole.UserRole) or "")
+
     def _refresh_list(self) -> None:
         self.list_widget.clear()
         for item in self._blocked:
-            self.list_widget.addItem(item)
+            rep = self._replacements.get(item)
+            text = f"{item}  →  {rep}" if rep else item
+            lw_item = QListWidgetItem(text)
+            lw_item.setData(Qt.ItemDataRole.UserRole, item)
+            self.list_widget.addItem(lw_item)
 
     def _on_input_detected(self, label: str) -> None:
-        self._detected = label
         if label in self._blocked:
-            self.detected_lbl.setText(f"Detected: {label} (already blocked)")
-            self.block_btn.setEnabled(False)
-        else:
-            self.detected_lbl.setText(f"Detected: {label}")
-            self.block_btn.setEnabled(True)
+            return
+        if self._assigning_for is not None:
+            target = self._assigning_for
+            self._assigning_for = None
+            self._replacements[target] = label
+            self._refresh_list()
+            self.detected_lbl.setText(f"Replaced {target} with {label}")
+            return
+        self._detected = label
+        self.detected_lbl.setText(f"Detected: {label}")
+        self.block_btn.setEnabled(True)
+
+    def _start_assign_replacement(self) -> None:
+        key = self._selected_blocked_key()
+        if not key:
+            self.detected_lbl.setText("Select a blocked input below first.")
+            return
+        self._assigning_for = key
+        self.block_btn.setEnabled(False)
+        self.detected_lbl.setText(f"Press replacement button/axis for {key}...")
+
+    def _clear_replacement(self) -> None:
+        key = self._selected_blocked_key()
+        if key and key in self._replacements:
+            self._replacements.pop(key, None)
+            self._refresh_list()
 
     def _block_detected(self) -> None:
         if self._detected and self._detected not in self._blocked:
@@ -192,12 +239,15 @@ class BlockInputsDialog(QDialog):
 
     def _unblock_selected(self) -> None:
         for item in self.list_widget.selectedItems():
-            if item.text() in self._blocked:
-                self._blocked.remove(item.text())
+            key = str(item.data(Qt.ItemDataRole.UserRole) or "")
+            if key in self._blocked:
+                self._blocked.remove(key)
+            self._replacements.pop(key, None)
         self._refresh_list()
 
     def _clear_all(self) -> None:
         self._blocked.clear()
+        self._replacements.clear()
         self._refresh_list()
 
     def closeEvent(self, event) -> None:  # noqa: N802

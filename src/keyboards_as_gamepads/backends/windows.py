@@ -139,6 +139,30 @@ def list_input_devices() -> tuple[list[DeviceInfo], list[str]]:
         except Exception:
             pass
 
+    # Detect physical gamepads via pygame.joystick
+    try:
+        import pygame
+
+        if not pygame.get_init():
+            pygame.init()
+        if not pygame.joystick.get_init():
+            pygame.joystick.init()
+        for idx in range(pygame.joystick.get_count()):
+            joy = pygame.joystick.Joystick(idx)
+            joy.init()
+            jname = joy.get_name() or f"Controller #{idx}"
+            devices.append(
+                DeviceInfo(
+                    path=f"joy:{idx}",
+                    name=jname,
+                    phys=f"pygame:{idx}",
+                    by_id=jname,
+                    kind="gamepad",
+                )
+            )
+    except Exception:
+        pass
+
     return devices, []
 
 
@@ -149,10 +173,12 @@ class DeviceMonitor:
         self._stop_event = threading.Event()
         self._paths_lock = threading.Lock()
         self._ids: set[int] = set()
+        self._joy_indices: set[int] = set()
 
     def set_paths(self, paths: list[str]) -> None:
         with self._paths_lock:
             self._ids = {int(p) for p in paths if p.isdigit()}
+            self._joy_indices = {int(p[4:]) for p in paths if p.startswith("joy:") and p[4:].isdigit()}
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -186,6 +212,23 @@ class DeviceMonitor:
                 if watched and not _is_key_up(stroke):
                     key_name = SCANCODE_TO_KEY.get(_stroke_key_id(stroke))
                     on_activity(str(device), format_key_name(key_name) if key_name else f"SC_{stroke.code:#x}")
+
+                # Poll pygame joystick events for controller glow
+                with self._paths_lock:
+                    joy_watched = bool(self._joy_indices)
+                    joy_set = set(self._joy_indices)
+                if joy_watched:
+                    try:
+                        import pygame
+                        for ev in pygame.event.get():
+                            if ev.type == pygame.JOYBUTTONDOWN and ev.joy in joy_set:
+                                on_activity(f"joy:{ev.joy}", f"BTN_{ev.button}")
+                            elif ev.type == pygame.JOYAXISMOTION and ev.joy in joy_set and abs(ev.value) > 0.35:
+                                on_activity(f"joy:{ev.joy}", f"ABS_{ev.axis}")
+                            elif ev.type == pygame.JOYHATMOTION and ev.joy in joy_set and ev.value != (0, 0):
+                                on_activity(f"joy:{ev.joy}", "ABS_HAT0X")
+                    except Exception:
+                        pass
         finally:
             try:
                 ctx.destroy()
@@ -205,12 +248,19 @@ class ControllerWorker:
         on_log: Callable[[str], None] | None = None,
         bindings: dict[str, str] | None = None,
         toggle_keys: list[str] | None = None,
+        blocked_inputs: list[str] | None = None,
+        blocked_replacements: dict[str, str] | None = None,
+        on_activity: Callable[[str, str], None] | None = None,
     ) -> None:
-        self.kbd_id = int(kbd_path)
+        self.kbd_path = kbd_path
+        self.kbd_id = int(kbd_path) if kbd_path.isdigit() else -1
         self.name = name
         self.profile = profile
         self._on_status = on_status
         self._on_log = on_log
+        self._blocked_inputs = blocked_inputs
+        self._blocked_replacements = blocked_replacements
+        self._on_activity = on_activity
         self._stop_event = threading.Event()
         self._mode_lock = threading.Lock()
         self._pending_mode: bool | None = None
@@ -423,9 +473,99 @@ class ControllerWorker:
 
 
 class GamepadBridgeWorker(ControllerWorker):
-    """Placeholder for physical gamepad bridging on Windows."""
+    """Bridges a physical Windows gamepad (pygame.joystick) to a virtual X360 or DS4 pad via ViGEmBus."""
+
+    _BTN_NAMES = (
+        "BTN_SOUTH", "BTN_EAST", "BTN_WEST", "BTN_NORTH",
+        "BTN_TL", "BTN_TR", "BTN_SELECT", "BTN_START",
+        "BTN_MODE", "BTN_THUMBL", "BTN_THUMBR",
+    )
+    _AXIS_NAMES = ("ABS_X", "ABS_Y", "ABS_Z", "ABS_RX", "ABS_RY", "ABS_RZ")
 
     def run(self) -> None:
-        msg = "Physical gamepad bridging is not needed on Windows (XInput/ViGEmBus is native)."
-        self._log(msg)
-        self._status("stopped", "")
+        try:
+            import pygame
+            import vgamepad as vg
+        except ImportError as exc:
+            self._log(f"[{self.name}] Missing dependency: {exc}")
+            self._status("error", str(exc))
+            return
+
+        if not self.kbd_path.startswith("joy:"):
+            self._log(f"[{self.name}] Invalid controller path: {self.kbd_path}")
+            self._status("error", "invalid path")
+            return
+        joy_idx = int(self.kbd_path[4:])
+
+        blocked = set(getattr(self, "_blocked_inputs", None) or ())
+        replacements = dict(getattr(self, "_blocked_replacements", None) or {})
+        on_activity = getattr(self, "_on_activity", None)
+
+        pad = None
+        joy = None
+        try:
+            if not pygame.get_init():
+                pygame.init()
+            if not pygame.joystick.get_init():
+                pygame.joystick.init()
+            joy = pygame.joystick.Joystick(joy_idx)
+            joy.init()
+
+            pad = vg.VDS4Gamepad() if self.profile == "ds4" else vg.VX360Gamepad()
+            self._status("bridged", self.profile)
+            self._log(f"[{self.name}] BRIDGED ({joy.get_name()} -> profile={self.profile})")
+
+            while not self._stop_event.is_set():
+                pygame.event.pump()
+                # Buttons
+                for b_idx in range(min(joy.get_numbuttons(), len(self._BTN_NAMES))):
+                    b_name = self._BTN_NAMES[b_idx]
+                    if b_name in blocked:
+                        continue
+                    pressed = bool(joy.get_button(b_idx))
+                    if pressed and on_activity is not None:
+                        on_activity(self.kbd_path, "")
+                    target = replacements.get(b_name, b_name)
+                    if target in _X360_BTN_MAP:
+                        btn = _X360_BTN_MAP[target] if self.profile == "x360" else _DS4_BTN_MAP[target]
+                        if pressed:
+                            pad.press_button(button=btn)
+                        else:
+                            pad.release_button(button=btn)
+
+                # Axes
+                axes: dict[str, float] = {}
+                for a_idx in range(min(joy.get_numaxes(), len(self._AXIS_NAMES))):
+                    a_name = self._AXIS_NAMES[a_idx]
+                    if a_name in blocked:
+                        val = 0.0
+                    else:
+                        val = float(joy.get_axis(a_idx))
+                        if abs(val) > 0.35 and on_activity is not None:
+                            on_activity(self.kbd_path, "")
+                    axes[replacements.get(a_name, a_name)] = val
+
+                pad.left_joystick_float(
+                    x_value_float=max(-1.0, min(1.0, axes.get("ABS_X", 0.0))),
+                    y_value_float=max(-1.0, min(1.0, -axes.get("ABS_Y", 0.0))),
+                )
+                pad.right_joystick_float(
+                    x_value_float=max(-1.0, min(1.0, axes.get("ABS_RX", 0.0))),
+                    y_value_float=max(-1.0, min(1.0, -axes.get("ABS_RY", 0.0))),
+                )
+                lt = max(0.0, min(1.0, (axes.get("ABS_Z", -1.0) + 1.0) / 2.0)) if "ABS_Z" in axes else 0.0
+                rt = max(0.0, min(1.0, (axes.get("ABS_RZ", -1.0) + 1.0) / 2.0)) if "ABS_RZ" in axes else 0.0
+                pad.left_trigger_float(value_float=lt)
+                pad.right_trigger_float(value_float=rt)
+                pad.update()
+                self._stop_event.wait(0.008)
+        except Exception as exc:
+            self._log(f"[{self.name}] Error: {exc}")
+            self._status("error", str(exc))
+        finally:
+            if pad is not None:
+                try:
+                    pad.reset()
+                    pad.update()
+                except Exception:
+                    pass
