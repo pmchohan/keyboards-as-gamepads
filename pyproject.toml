@@ -16,7 +16,8 @@ dependencies = [
 [project.optional-dependencies]
 windows = [
     "vgamepad>=0.1.0",
-    "interception-python>=1.0.0",
+    "interception-python==1.13.6",
+    "pygame>=2.5",
 ]
 
 [project.scripts]

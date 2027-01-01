@@ -116,19 +116,19 @@ def list_input_devices() -> tuple[list[DeviceInfo], list[str]]:
         return [], []
 
     try:
-        # Interception keyboard devices are IDs 1..10 (MAX_DEVICES // 2).
-        max_kbd = min(10, MAX_DEVICES)
-        for dev_id in range(1, max_kbd + 1):
+        # Interception keyboard devices are indices 0..9 (MAX_DEVICES // 2).
+        max_kbd = min(10, MAX_DEVICES, len(getattr(ctx, "devices", ())))
+        for idx in range(max_kbd):
             try:
-                hw_id = ctx.get_hardware_id(dev_id)
+                hw_id = ctx.devices[idx].get_HWID()
             except Exception:
                 hw_id = ""
             if not hw_id:
                 continue
-            label = f"Keyboard #{dev_id}"
+            label = f"Keyboard #{idx + 1}"
             devices.append(
                 DeviceInfo(
-                    path=str(dev_id),
+                    path=str(idx),
                     name=label,
                     phys=hw_id,
                     by_id=hw_id,
@@ -201,6 +201,27 @@ class DeviceMonitor:
         try:
             ctx.set_filter(ctx.is_keyboard, _FILTER_KEY_ALL)
             while not self._stop_event.is_set():
+                # Poll pygame joystick events for controller glow even when no key is pressed
+                with self._paths_lock:
+                    joy_watched = bool(self._joy_indices)
+                    joy_set = set(self._joy_indices)
+                if joy_watched:
+                    try:
+                        import pygame
+                        btn_names = GamepadBridgeWorker._BTN_NAMES
+                        axis_names = GamepadBridgeWorker._AXIS_NAMES
+                        for ev in pygame.event.get():
+                            if ev.type == pygame.JOYBUTTONDOWN and ev.joy in joy_set:
+                                label = btn_names[ev.button] if ev.button < len(btn_names) else f"BTN_{ev.button}"
+                                on_activity(f"joy:{ev.joy}", label)
+                            elif ev.type == pygame.JOYAXISMOTION and ev.joy in joy_set and abs(ev.value) > 0.35:
+                                label = axis_names[ev.axis] if ev.axis < len(axis_names) else f"ABS_{ev.axis}"
+                                on_activity(f"joy:{ev.joy}", label)
+                            elif ev.type == pygame.JOYHATMOTION and ev.joy in joy_set and ev.value != (0, 0):
+                                on_activity(f"joy:{ev.joy}", "ABS_HAT0X")
+                    except Exception:
+                        pass
+
                 device = ctx.wait(100)
                 if not device:
                     continue
@@ -214,23 +235,6 @@ class DeviceMonitor:
                 if watched and not _is_key_up(stroke):
                     key_name = SCANCODE_TO_KEY.get(_stroke_key_id(stroke))
                     on_activity(str(device), format_key_name(key_name) if key_name else f"SC_{stroke.code:#x}")
-
-                # Poll pygame joystick events for controller glow
-                with self._paths_lock:
-                    joy_watched = bool(self._joy_indices)
-                    joy_set = set(self._joy_indices)
-                if joy_watched:
-                    try:
-                        import pygame
-                        for ev in pygame.event.get():
-                            if ev.type == pygame.JOYBUTTONDOWN and ev.joy in joy_set:
-                                on_activity(f"joy:{ev.joy}", f"BTN_{ev.button}")
-                            elif ev.type == pygame.JOYAXISMOTION and ev.joy in joy_set and abs(ev.value) > 0.35:
-                                on_activity(f"joy:{ev.joy}", f"ABS_{ev.axis}")
-                            elif ev.type == pygame.JOYHATMOTION and ev.joy in joy_set and ev.value != (0, 0):
-                                on_activity(f"joy:{ev.joy}", "ABS_HAT0X")
-                    except Exception:
-                        pass
         finally:
             try:
                 ctx.destroy()
@@ -302,6 +306,7 @@ class ControllerWorker:
             self._pending_mode = target
 
     def run(self) -> None:
+        had_error = False
         try:
             import vgamepad as vg
             from interception import Interception
@@ -460,6 +465,7 @@ class ControllerWorker:
                         pressed_actions.add(action)
                     sync_gamepad()
         except Exception as exc:
+            had_error = True
             self._log(f"[{self.name}] Error: {exc}")
             self._status("error", str(exc))
         finally:
@@ -471,7 +477,8 @@ class ControllerWorker:
                 ctx.destroy()
             except Exception:
                 pass
-            self._status("stopped", "")
+            if not had_error:
+                self._status("stopped", "")
 
 
 class GamepadBridgeWorker(ControllerWorker):
@@ -513,7 +520,8 @@ class GamepadBridgeWorker(ControllerWorker):
             joy = pygame.joystick.Joystick(joy_idx)
             joy.init()
 
-            pad = vg.VDS4Gamepad() if self.profile == "ds4" else vg.VX360Gamepad()
+            is_sony = self.profile == "sony"
+            pad = vg.VDS4Gamepad() if is_sony else vg.VX360Gamepad()
             x360_btn_map = {
                 "BTN_SOUTH": vg.XUSB_BUTTON.XUSB_GAMEPAD_A,
                 "BTN_EAST": vg.XUSB_BUTTON.XUSB_GAMEPAD_B,
@@ -554,7 +562,7 @@ class GamepadBridgeWorker(ControllerWorker):
                         on_activity(self.kbd_path, "")
                     target = replacements.get(b_name, b_name)
                     if target in x360_btn_map:
-                        btn = x360_btn_map[target] if self.profile == "x360" else ds4_btn_map.get(target)
+                        btn = ds4_btn_map.get(target) if is_sony else x360_btn_map[target]
                         if btn is None:
                             continue
                         if pressed:

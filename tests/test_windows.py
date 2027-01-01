@@ -6,7 +6,6 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock
 
-import pytest
 
 from keyboards_as_gamepads.backends import windows
 
@@ -48,18 +47,15 @@ def test_controller_bridge_runs(monkeypatch):
     assert "error" not in statuses
 
 
-@pytest.mark.xfail(strict=True, reason="plan 2.2: profile checks 'ds4', not 'sony'")
 def test_sony_profile_makes_ds4(monkeypatch):
     _, vg = bridge(monkeypatch, "sony")
     assert vg.VDS4Gamepad.called
 
 
-@pytest.mark.xfail(strict=True, reason="plan 2.3: pygame is not a dependency")
 def test_pygame_is_declared():
     assert "pygame" in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 
 
-@pytest.mark.xfail(strict=True, reason="plan 4.1: wrong interception-python API")
 def test_keyboards_are_listed(monkeypatch):
     # Same shape as interception-python 1.13.6: devices[i].get_HWID()
     class Interception:

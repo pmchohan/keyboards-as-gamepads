@@ -15,7 +15,7 @@ DESKTOP_PATH="$APPS_DIR/$APP_NAME.desktop"
 ICON_DEST="$ICON_DIR/$APP_NAME.svg"
 UDEV_RULE="/etc/udev/rules.d/99-uinput.rules"
 UDEV_CONTENT='KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"'
-UDEV_HIDRAW='SUBSYSTEM=="hidraw", GROUP="input", MODE="0660"'
+UDEV_HIDRAW='SUBSYSTEM=="hidraw", ENV{ID_INPUT_JOYSTICK}=="1", GROUP="input", MODE="0660"'
 
 if [[ "$(uname -s)" != "Linux" ]]; then
   echo "Error: $APP_TITLE installer supports Linux only." >&2

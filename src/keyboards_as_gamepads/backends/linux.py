@@ -207,7 +207,7 @@ def check_permissions(denied_paths: list[str]) -> str | None:
         'sudo usermod -aG input "$USER" && '
         "printf '%s\\n%s\\n' "
         "'KERNEL==\"uinput\", GROUP=\"input\", MODE=\"0660\", OPTIONS+=\"static_node=uinput\"' "
-        "'SUBSYSTEM==\"hidraw\", GROUP=\"input\", MODE=\"0660\"' "
+        "'SUBSYSTEM==\"hidraw\", ENV{ID_INPUT_JOYSTICK}==\"1\", GROUP=\"input\", MODE=\"0660\"' "
         "| sudo tee /etc/udev/rules.d/99-uinput.rules && "
         "sudo udevadm control --reload-rules && sudo udevadm trigger"
     )
@@ -582,6 +582,7 @@ class ControllerWorker:
         gamepad_pressed: set[int] = set()
         passthrough_pressed: set[int] = set()
         last_toggle = 0.0
+        had_error = False
         phys_base = make_phys(self.name)
 
         try:
@@ -684,6 +685,7 @@ class ControllerWorker:
                 self._log(f"[{self.name}] Device disconnected (ENODEV).")
                 self._status("stopped", "disconnected")
             else:
+                had_error = True
                 self._log(f"[{self.name}] Error: {exc}")
                 self._status("error", str(exc))
                 if self._on_status is None:
@@ -713,7 +715,8 @@ class ControllerWorker:
                 passthrough_ui.close()
             if dev is not None:
                 dev.close()
-            self._status("stopped", "")
+            if not had_error:
+                self._status("stopped", "")
 
 
 def _scale_axis(value: int, src_min: int, src_max: int, dst_min: int, dst_max: int) -> int:
@@ -909,6 +912,7 @@ class GamepadBridgeWorker:
         dev = None
         virtual = None
         is_grabbed = False
+        had_error = False
         hidraw_fds: list[int] = []
         phys_base = make_phys(self.name)
 
@@ -1044,6 +1048,7 @@ class GamepadBridgeWorker:
                 self._log(f"[{self.name}] Controller disconnected (ENODEV).")
                 self._status("stopped", "disconnected")
             else:
+                had_error = True
                 self._log(f"[{self.name}] Error: {exc}")
                 self._status("error", str(exc))
                 if self._on_status is None:
@@ -1071,4 +1076,5 @@ class GamepadBridgeWorker:
                 virtual.close()
             if dev is not None:
                 dev.close()
-            self._status("stopped", "")
+            if not had_error:
+                self._status("stopped", "")

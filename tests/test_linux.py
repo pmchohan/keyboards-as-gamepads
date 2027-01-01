@@ -42,7 +42,6 @@ def test_generic_pad_right_stick(fake_pad):
     assert (e.EV_ABS, e.ABS_RY, 32767) in writes
 
 
-@pytest.mark.xfail(strict=True, reason="plan 2.1: 'stopped' hides the error")
 def test_error_status_survives(monkeypatch):
     def broken(path):
         raise OSError(13, "denied")

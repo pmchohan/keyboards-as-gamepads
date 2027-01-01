@@ -36,32 +36,32 @@ fail, fix, watch it pass. Run `./scripts/check.sh` after each sub-phase.
 ## Phase 2: other bugs (patch)
 
 ### 2.1 Errors vanish
-- [ ] Do not send `stopped` after `error`, in all workers on both platforms
-- [ ] ERROR badge and tooltip stay visible
-- [ ] `test_error_status_survives` passes
+- [x] Do not send `stopped` after `error`, in all workers on both platforms
+- [x] ERROR badge and tooltip stay visible
+- [x] `test_error_status_survives` passes
 
 ### 2.2 Windows Sony profile
-- [ ] Compare with `sony`, not `ds4`; pick button map by the same check
-- [ ] `test_sony_profile_makes_ds4` passes
+- [x] Compare with `sony`, not `ds4`; pick button map by the same check
+- [x] `test_sony_profile_makes_ds4` passes
 
 ### 2.3 Missing pygame
-- [ ] Add `pygame` to the `windows` extra and `build_windows_wine.sh`
-- [ ] `test_pygame_is_declared` passes
+- [x] Add `pygame` to the `windows` extra and `build_windows_wine.sh`
+- [x] `test_pygame_is_declared` passes
 - [ ] Check the built app contains pygame and the vgamepad DLLs
 
 ### 2.4 Windows input blocking names
-- [ ] Use one set of input names in detection and bridge (add a test first)
-- [ ] Poll controller activity even when no key is pressed
+- [x] Use one set of input names in detection and bridge (add a test first)
+- [x] Poll controller activity even when no key is pressed
 
 ## Phase 3: safety and data
 
 ### 3.1 Config
-- [ ] Keep a backup of a corrupt `bindings.json` and tell the user
-- [ ] Save atomically (temp file, then `os.replace`)
-- [ ] `test_corrupt_config_is_not_lost` passes
+- [x] Keep a backup of a corrupt `bindings.json` and tell the user
+- [x] Save atomically (temp file, then `os.replace`)
+- [x] `test_corrupt_config_is_not_lost` passes
 
 ### 3.2 Permissions
-- [ ] Limit the hidraw udev rule to game controllers, in `install.sh`, `gui.py`, `linux.py`
+- [x] Limit the hidraw udev rule to game controllers, in `install.sh`, `gui.py`, `linux.py`
 - [ ] Make install and uninstall handle the old rule
 - [ ] Explain the `input` group risk in the README
 
@@ -74,8 +74,8 @@ fail, fix, watch it pass. Run `./scripts/check.sh` after each sub-phase.
 Needs a real Windows machine. Until then, mark Windows experimental or leave it out of releases.
 
 ### 4.1 Rewrite against the real API
-- [ ] Pin `interception-python`
-- [ ] Device listing with `devices[i].get_HWID()` (`test_keyboards_are_listed`)
+- [x] Pin `interception-python`
+- [x] Device listing with `devices[i].get_HWID()` (`test_keyboards_are_listed`)
 - [ ] Read with `await_input()` and `devices[i].receive()`, in monitor and worker
 - [ ] Check that the monitor and workers do not steal each other's keys
 

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import tempfile
 
 TOGGLE_COOLDOWN = 0.35
 
@@ -76,13 +78,36 @@ def format_key_name(key_name: str | None) -> str:
     return key_name
 
 
+def _write_all_bindings(all_data: dict[str, dict]) -> None:
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(all_data, indent=2) + "\n"
+    fd, tmp_path = tempfile.mkstemp(dir=CONFIG_PATH.parent, prefix=".bindings-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp_path, CONFIG_PATH)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
 def load_all_bindings() -> dict[str, dict]:
     if not CONFIG_PATH.exists():
         return {}
     try:
         data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
+    except json.JSONDecodeError:
+        try:
+            backup = CONFIG_PATH.with_name(f"{CONFIG_PATH.name}.bak")
+            backup.write_bytes(CONFIG_PATH.read_bytes())
+        except OSError:
+            pass
+        return {}
+    except OSError:
         return {}
 
 
@@ -114,7 +139,7 @@ def save_player_bindings(config_key: str, bindings: dict[str, str], toggle_keys:
         "bindings": {a: bindings.get(a, DEFAULT_BINDINGS[a]) for a in ALL_ACTIONS},
         "toggle_keys": toggles,
     }
-    CONFIG_PATH.write_text(json.dumps(all_data, indent=2) + "\n", encoding="utf-8")
+    _write_all_bindings(all_data)
 
 
 def load_blocked_inputs(config_key: str) -> list[str]:
@@ -133,7 +158,7 @@ def save_blocked_inputs(config_key: str, blocked_inputs: list[str]) -> None:
         entry = {}
     entry["blocked_inputs"] = sorted(set(blocked_inputs))
     all_data[config_key] = entry
-    CONFIG_PATH.write_text(json.dumps(all_data, indent=2) + "\n", encoding="utf-8")
+    _write_all_bindings(all_data)
 
 
 def load_blocked_replacements(config_key: str) -> dict[str, str]:
@@ -152,4 +177,4 @@ def save_blocked_replacements(config_key: str, replacements: dict[str, str]) -> 
         entry = {}
     entry["blocked_replacements"] = dict(replacements)
     all_data[config_key] = entry
-    CONFIG_PATH.write_text(json.dumps(all_data, indent=2) + "\n", encoding="utf-8")
+    _write_all_bindings(all_data)

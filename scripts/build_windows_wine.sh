@@ -69,7 +69,7 @@ fi
 
 echo "Using Windows Python: $WIN_PYTHON"
 wine "$WIN_PYTHON" -m pip install --upgrade pip
-wine "$WIN_PYTHON" -m pip install pyinstaller PySide6 vgamepad interception-python
+wine "$WIN_PYTHON" -m pip install pyinstaller PySide6 vgamepad interception-python==1.13.6 pygame
 
 ROOT_WIN="$(winepath -w "$ROOT_DIR")"
 DIST_WIN="$(winepath -w "$DIST_DIR")"
