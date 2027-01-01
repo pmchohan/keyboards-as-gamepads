@@ -371,16 +371,24 @@ class DeviceMonitor:
         self._stop_event.set()
         self._dirty.set()
 
-    def _event_label(self, ev_type: int, code: int) -> str:
+    @staticmethod
+    def _event_label(ev_type: int, code: int) -> str:
         if ev_type == e.EV_KEY:
+            if code == e.BTN_SOUTH:
+                return "BTN_SOUTH"
             name = e.KEY.get(code) or e.BTN.get(code)
-            if isinstance(name, list):
-                return name[0]
-            return name or f"BTN_{code}"
+            if isinstance(name, (tuple, list)):
+                for candidate in name:
+                    if isinstance(candidate, str) and (
+                        candidate.startswith("BTN_") or candidate.startswith("KEY_")
+                    ):
+                        return candidate
+                return str(name[0]) if name else f"BTN_{code}"
+            return str(name) if name else f"BTN_{code}"
         name = e.ABS.get(code)
-        if isinstance(name, list):
-            return name[0]
-        return name or f"ABS_{code}"
+        if isinstance(name, (tuple, list)):
+            return str(name[0]) if name else f"ABS_{code}"
+        return str(name) if name else f"ABS_{code}"
 
     def _close_devices(
         self,
@@ -880,22 +888,34 @@ class GamepadBridgeWorker:
 
         try:
             dev = evdev.InputDevice(self.dev_path)
+            dev_keys = set(dev.capabilities(absinfo=False).get(e.EV_KEY, ()))
             abs_caps = dev.capabilities(absinfo=True).get(e.EV_ABS, ())
             src_ranges: dict[int, tuple[int, int]] = {}
             for axis, info in abs_caps:
                 if axis in STICKS + TRIGGERS + HAT:
                     src_ranges[axis] = (info.min, info.max)
+            has_rx_only = e.ABS_RX in src_ranges and e.ABS_RY not in src_ranges
+            has_no_rx_ry = e.ABS_RX not in src_ranges and e.ABS_RY not in src_ranges
             is_generic_rs = (
                 (e.ABS_Z in src_ranges and e.ABS_RZ in src_ranges)
                 and (
-                    (e.ABS_RX not in src_ranges and e.ABS_RY not in src_ranges)
+                    has_no_rx_ry
+                    or has_rx_only
                     or e.BTN_BASE in dev_keys
                     or e.BTN_BASE2 in dev_keys
                     or e.BTN_TRIGGER in dev_keys
                 )
             )
             has_analog_triggers = (e.ABS_Z in src_ranges or e.ABS_RZ in src_ranges) and not is_generic_rs
-            axis_remap = {e.ABS_Z: e.ABS_RX, e.ABS_RZ: e.ABS_RY} if is_generic_rs else {}
+            if is_generic_rs and has_rx_only:
+                axis_remap = {e.ABS_RZ: e.ABS_RY}
+                ignored_axes = {e.ABS_Z}
+            elif is_generic_rs:
+                axis_remap = {e.ABS_Z: e.ABS_RX, e.ABS_RZ: e.ABS_RY}
+                ignored_axes = {e.ABS_RX}
+            else:
+                axis_remap = {}
+                ignored_axes = set()
 
             virtual = UInput(
                 self.profile_cfg["cap"],
@@ -954,17 +974,17 @@ class GamepadBridgeWorker:
                                 if not has_analog_triggers:
                                     trig_axis = DIGITAL_TRIGGER_TO_AXIS[event.code]
                                     virtual.write(e.EV_ABS, trig_axis, 255 if event.value else 0)
-                                if self.profile_cfg["digital_triggers"]:
-                                    virtual.write(e.EV_KEY, event.code, int(bool(event.value)))
+                                if self.profile_cfg["digital_triggers"] and trig_axis in TRIGGER_BUTTONS:
+                                    virtual.write(e.EV_KEY, TRIGGER_BUTTONS[trig_axis], int(bool(event.value)))
                         elif event.type == e.EV_ABS and event.code in STICKS + TRIGGERS + HAT:
-                            if event.code in self._blocked_axes:
+                            if event.code in ignored_axes or event.code in self._blocked_axes:
                                 continue
                             dst_axis = axis_remap.get(event.code, event.code)
                             if dst_axis != event.code:
                                 # Generic HID right stick (ABS_Z/ABS_RZ -> ABS_RX/ABS_RY)
                                 raw_min, raw_max = src_ranges.get(event.code, (0, 255))
                                 stick_min, stick_center, stick_max = self.profile_cfg["stick_range"]
-                                mapped = _scale(event.value, raw_min, raw_max, stick_min, stick_max)
+                                mapped = _scale_axis(event.value, raw_min, raw_max, stick_min, stick_max)
                             else:
                                 mapped = self._map_axis(event.code, event.value, src_ranges)
                             if (e.EV_ABS, event.code) in self._replacements:

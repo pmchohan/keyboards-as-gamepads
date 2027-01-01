@@ -20,6 +20,47 @@ from .backends import get_backend
 _BACKEND = get_backend()
 
 
+_FRIENDLY_NAMES: dict[str, str] = {
+    "ABS_X": "Left Stick X",
+    "ABS_Y": "Left Stick Y",
+    "ABS_RX": "Right Stick X",
+    "ABS_RY": "Right Stick Y",
+    "ABS_Z": "Left Trigger / Right Stick X (ABS_Z)",
+    "ABS_RZ": "Right Trigger / Right Stick Y (ABS_RZ)",
+    "ABS_HAT0X": "D-Pad Left/Right",
+    "ABS_HAT0Y": "D-Pad Up/Down",
+    "BTN_SOUTH": "A / Cross",
+    "BTN_EAST": "B / Circle",
+    "BTN_WEST": "X / Square",
+    "BTN_NORTH": "Y / Triangle",
+    "BTN_TL": "LB / L1",
+    "BTN_TR": "RB / R1",
+    "BTN_TL2": "LT / L2",
+    "BTN_TR2": "RT / R2",
+    "BTN_SELECT": "Back / Share",
+    "BTN_START": "Start / Options",
+    "BTN_MODE": "Guide / PS",
+    "BTN_THUMBL": "L3 (Left Stick Click)",
+    "BTN_THUMBR": "R3 (Right Stick Click)",
+    "BTN_TRIGGER": "Button 1 (Y / Triangle)",
+    "BTN_THUMB": "Button 2 (B / Circle)",
+    "BTN_THUMB2": "Button 3 (A / Cross)",
+    "BTN_TOP": "Button 4 (X / Square)",
+    "BTN_TOP2": "LB / L1 (BTN_TOP2)",
+    "BTN_PINKIE": "RB / R1 (BTN_PINKIE)",
+    "BTN_BASE": "LT / L2 (BTN_BASE)",
+    "BTN_BASE2": "RT / R2 (BTN_BASE2)",
+    "BTN_BASE3": "Back / Select (BTN_BASE3)",
+    "BTN_BASE4": "Start (BTN_BASE4)",
+    "BTN_BASE5": "L3 (BTN_BASE5)",
+    "BTN_BASE6": "R3 (BTN_BASE6)",
+}
+
+
+def _friendly(code_name: str) -> str:
+    return _FRIENDLY_NAMES.get(code_name, code_name)
+
+
 class _SingleDeviceListener(QThread):
     input_detected = Signal(str)
 
@@ -195,7 +236,7 @@ class BlockInputsDialog(QDialog):
         self.list_widget.clear()
         for item in self._blocked:
             rep = self._replacements.get(item)
-            text = f"{item}  →  {rep}" if rep else item
+            text = f"{_friendly(item)}  →  {_friendly(rep)}" if rep else _friendly(item)
             lw_item = QListWidgetItem(text)
             lw_item.setData(Qt.ItemDataRole.UserRole, item)
             self.list_widget.addItem(lw_item)
@@ -208,10 +249,10 @@ class BlockInputsDialog(QDialog):
             self._assigning_for = None
             self._replacements[target] = label
             self._refresh_list()
-            self.detected_lbl.setText(f"Replaced {target} with {label}")
+            self.detected_lbl.setText(f"Replaced {_friendly(target)} with {_friendly(label)}")
             return
         self._detected = label
-        self.detected_lbl.setText(f"Detected: {label}")
+        self.detected_lbl.setText(f"Detected: {_friendly(label)}")
         self.block_btn.setEnabled(True)
 
     def _start_assign_replacement(self) -> None:
@@ -221,7 +262,7 @@ class BlockInputsDialog(QDialog):
             return
         self._assigning_for = key
         self.block_btn.setEnabled(False)
-        self.detected_lbl.setText(f"Press replacement button/axis for {key}...")
+        self.detected_lbl.setText(f"Press replacement button/axis for {_friendly(key)}...")
 
     def _clear_replacement(self) -> None:
         key = self._selected_blocked_key()
@@ -234,7 +275,7 @@ class BlockInputsDialog(QDialog):
             self._blocked.append(self._detected)
             self._blocked.sort()
             self._refresh_list()
-            self.detected_lbl.setText(f"Blocked: {self._detected}")
+            self.detected_lbl.setText(f"Blocked: {_friendly(self._detected)}")
             self.block_btn.setEnabled(False)
 
     def _unblock_selected(self) -> None:

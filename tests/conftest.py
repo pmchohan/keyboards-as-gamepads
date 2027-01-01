@@ -41,12 +41,15 @@ def fake_pad(monkeypatch):
     read_fd, write_fd = os.pipe()
     os.write(write_fd, b"x")  # keeps select() ready
 
-    def run(axes, events=()):
+    def run(axes, events=(), profile="x360", blocked_inputs=None, blocked_replacements=None):
         statuses, outputs = [], []
         worker = linux.GamepadBridgeWorker(
             "/dev/input/fake", "test",
+            profile=profile,
             on_status=lambda state, detail: statuses.append(state),
             on_log=lambda msg: None,
+            blocked_inputs=blocked_inputs,
+            blocked_replacements=blocked_replacements,
         )
 
         class Device:
