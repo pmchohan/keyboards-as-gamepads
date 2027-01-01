@@ -133,7 +133,8 @@ fi
 
 if [[ -n "$ISCC_EXE" ]]; then
   echo "Building KeyboardsAsGamepads-Setup.exe..."
-  wine "$ISCC_EXE" "$ROOT_WIN\\scripts\\windows_installer.iss"
+  VERSION="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$ROOT_DIR/src/keyboards_as_gamepads/__init__.py")"
+  wine "$ISCC_EXE" "/DMyAppVersion=$VERSION" "$ROOT_WIN\\scripts\\windows_installer.iss"
 else
   echo "Warning: ISCC.exe not found; skipped KeyboardsAsGamepads-Setup.exe." >&2
 fi

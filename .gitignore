@@ -7,3 +7,4 @@ dist/
 *.spec
 .wine-pybuild/
 .DS_Store
+local

@@ -2,7 +2,9 @@
 ; Builds KeyboardsAsGamepads-Setup.exe with automatic driver install & unins000.exe.
 
 #define MyAppName "Keyboards as Gamepads"
-#define MyAppVersion "0.3.0"
+#ifndef MyAppVersion
+  #error Pass /DMyAppVersion=x.y.z (build_windows_wine.sh does this)
+#endif
 #define MyAppPublisher "pmchohan"
 #define MyAppURL "https://github.com/pmchohan/keyboards-as-gamepads"
 #define MyAppExeName "KeyboardsAsGamepads.exe"

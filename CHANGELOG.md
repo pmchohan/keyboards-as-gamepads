@@ -5,6 +5,7 @@ All notable changes to **Keyboards as Gamepads** are documented in this file.
 ## [v1.2b] (0.4.0) - 2026-12-30
 
 ### Added
+- Agent instructions, skills, tests, `scripts/check.sh` and single-source versioning (`scripts/bump_version.py`).
 - **Fix Permissions** button in the Linux permission banner with graphical password prompt (`pkexec` + dark-themed Qt password dialog fallback).
 
 ### Changed
