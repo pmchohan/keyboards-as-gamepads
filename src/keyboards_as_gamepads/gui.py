@@ -6,14 +6,10 @@ from __future__ import annotations
 from datetime import datetime
 import os
 from pathlib import Path
-import selectors
 import subprocess
 import sys
-import threading
 import time
 
-import evdev
-from evdev import ecodes as e
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
@@ -1150,7 +1146,7 @@ class MainWindow(QMainWindow):
 
         slot_num = self._next_player_num
         self._next_player_num += 1
-        default_name = f"Virtual X360 P{slot_num}"
+        default_name = f"Virtual Pad P{slot_num}"
 
         player = PlayerCardWidget(dev, slot_num=slot_num, default_name=default_name, default_profile="x360", parent=self)
         player.running_changed.connect(self._on_player_running_changed)

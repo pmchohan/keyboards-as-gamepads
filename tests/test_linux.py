@@ -81,6 +81,16 @@ def test_sony_digital_triggers_emit_tl2_tr2(fake_pad):
     assert (e.EV_KEY, e.BTN_TR2, 1) in writes
 
 
+def test_generic_sync_state_remaps_held_stick_at_start(fake_pad):
+    _, writes = fake_pad(GENERIC_AXES, [], abs_values={e.ABS_RZ: 255})
+    assert (e.EV_ABS, e.ABS_RY, 32767) in writes
+
+
+def test_sony_sync_state_trigger_held_at_start_emits_tl2(fake_pad):
+    _, writes = fake_pad(GENERIC_AXES, [], profile="sony", active_keys={e.BTN_BASE})
+    assert (e.EV_KEY, e.BTN_TL2, 1) in writes
+
+
 def test_blocking_stick_axis_leaves_it_centered(fake_pad):
     _, writes = fake_pad(
         GENERIC_AXES,

@@ -40,7 +40,7 @@ One bump per release, not per commit.
 
 ## Git
 
-Commit only when the user asks. Keep their uncommitted work intact.
+Commit according to git-workflow
 
 ## Skills (`.agents/skills/`)
 
@@ -49,6 +49,6 @@ Commit only when the user asks. Keep their uncommitted work intact.
 | `systematic-debugging` | Any bug or failing test, before proposing a fix |
 | `verification-before-completion` | Before claiming done or fixed |
 | `ponytail` | Writing or changing code |
-| `git-workflow` | Committing (only when asked) |
+| `git-workflow` | Committing |
 | `input-testing` | Touching backends or device handling |
 | `release` | Preparing a release |

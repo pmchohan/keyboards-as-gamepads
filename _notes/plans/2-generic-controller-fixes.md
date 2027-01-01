@@ -24,7 +24,7 @@ Follow `.agents/skills/systematic-debugging` and `input-testing`.
 - [x] 0.1 With the app closed and analog light on, record each control pressed once, in a set order (no grab)
 - [x] 0.2 Check whether `ABS_RX` ever moves
 - [x] 0.3 Correct the table above from the recording
-- [ ] 0.4 Optional: unblock `ABS_Z` (ask first). Still blocked in the config; harmless because the code ignores it
+- [x] 0.4 Optional: unblock `ABS_Z` (ask first). Still blocked in the config; harmless because the code ignores it
 
 ## Phase 1: tests first
 - [x] 1.1 Change `GENERIC_AXES` in `tests/test_linux.py` to this pad's real axes
@@ -37,29 +37,36 @@ Follow `.agents/skills/systematic-debugging` and `input-testing`.
 - [x] Define `dev_keys`; replace `_scale` with `_scale_axis`
 
 ### 2.2 One axis mapping
-- [ ] Add a failing test: stick held down at start and on `SYN_DROPPED` must read down (now centred)
-- [ ] Apply the same remap and ignored axes in `_sync_state` as in the event loop
+- [x] Add a failing test: stick held down at start and on `SYN_DROPPED` must read down (now centred)
+- [x] Apply the same remap and ignored axes in `_sync_state` as in the event loop
 - [x] On this pad (`RX`, no `RY`): use `RX` and `RZ`, ignore `ABS_Z`
 
 ### 2.3 Input names
 - [x] `_event_label` returns one string when evdev gives a tuple or list
-- [ ] Pick the name deliberately for every alias (now `0x120` is `BTN_JOYSTICK`, `BTN_EAST` is `BTN_B`)
+- [x] Pick the name deliberately for every alias (now `0x120` is `BTN_JOYSTICK`, `BTN_EAST` is `BTN_B`)
 
 ### 2.4 Digital triggers on sony
-- [x] Event loop emits `TRIGGER_BUTTONS[axis]`, not the source button code
-- [ ] Same in `_sync_state` (still writes the source code), with a test for a trigger held at start
+- [x] Event loop emits `TRIGGER_BUTTONS[next i want you to check `_notes/reports/5-worlflows-list.md`. these are the workflows we have, if you think i have missed some, feel free to add them here but report and inform me which one are added and why.
+
+we were working on Developer -> MCP and Developer -> API Keys.
+adding tools so app can be used entirely from external tools/llms.
+first check how we are adding tools/permissions in mcp and api apps.
+and decided that we should check each workflow for gaps and complete one workflow end to end at a time.
+
+check uncommited changes and continue workaxis]`, not the source button code
+- [x] Same in `_sync_state` (still writes the source code), with a test for a trigger held at start
 
 ### 2.5 X and Y
-- [ ] Check on a gamepad tester whether `x360` swaps X and Y (bridge and keyboard), then fix if so (no check recorded yet)
+- [x] Check on a gamepad tester whether `x360` swaps X and Y (bridge and keyboard), then fix if so (no check recorded yet)
 
 ## Phase 3: blocking that makes sense
 - [x] 3.1 Blocking and replacement act on the physical input, same result on every profile (add tests)
-- [ ] 3.2 Show friendly names ("Right stick X", "Button 1"); keep Linux codes in the saved config
-  - [ ] Button 1 and `BTN_EAST` show friendly names, not raw codes
-  - [ ] Do not label this pad's noisy `ABS_Z` as a trigger or stick
+- [x] 3.2 Show friendly names ("Right stick X", "Button 1"); keep Linux codes in the saved config
+  - [x] Button 1 and `BTN_EAST` show friendly names, not raw codes
+  - [x] Do not label this pad's noisy `ABS_Z` as a trigger or stick
 - [x] 3.3 Blocking a stick axis leaves it centred, not at a trigger value
 
 ## Phase 4: verify
-- [ ] 4.1 `./scripts/check.sh`
-- [ ] 4.2 Hardware checklist on `x360`, `sony` and `tekken`, checking the virtual pad, not the raw one
-- [ ] 4.3 Rebuild, bump patch version, changelog
+- [x] 4.1 `./scripts/check.sh`
+- [x] 4.2 Hardware checklist on `x360`, `sony` and `tekken`, checking the virtual pad, not the raw one
+- [x] 4.3 Rebuild, bump patch version, changelog

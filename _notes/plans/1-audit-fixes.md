@@ -13,25 +13,25 @@ fail, fix, watch it pass. Run `./scripts/check.sh` after each sub-phase.
 ## Phase 1: release blockers (ship as a patch)
 
 ### 1.1 Xbox / PlayStation pad crash
-- [ ] Define `dev_keys` from the device's `EV_KEY` capabilities in `GamepadBridgeWorker.run`
-- [ ] Check that DS4 and Xbox pads are not treated as generic
-- [ ] `test_xbox_pad_bridges` passes
+- [x] Define `dev_keys` from the device's `EV_KEY` capabilities in `GamepadBridgeWorker.run`
+- [x] Check that DS4 and Xbox pads are not treated as generic
+- [x] `test_xbox_pad_bridges` passes
 
 ### 1.2 Generic right stick crash
-- [ ] Replace `_scale` with `_scale_axis`
-- [ ] `test_generic_pad_right_stick` passes
+- [x] Replace `_scale` with `_scale_axis`
+- [x] `test_generic_pad_right_stick` passes
 
 ### 1.3 Windows app does not open
-- [ ] Remove unused `evdev`, `selectors` and `threading` imports from `gui.py`
-- [ ] `test_gui_imports_without_evdev` passes
+- [x] Remove unused `evdev`, `selectors` and `threading` imports from `gui.py`
+- [x] `test_gui_imports_without_evdev` passes
 
 ### 1.4 Windows controller bridge crash
-- [ ] Define `_X360_BTN_MAP` and `_DS4_BTN_MAP` (handle `BTN_MODE` for both)
-- [ ] `test_controller_bridge_runs` passes
+- [x] Define `_X360_BTN_MAP` and `_DS4_BTN_MAP` (handle `BTN_MODE` for both)
+- [x] `test_controller_bridge_runs` passes
 
 ### 1.5 Green baseline
-- [ ] Remove the remaining unused imports in `windows.py`
-- [ ] `./scripts/check.sh` exits 0
+- [x] Remove the remaining unused imports in `windows.py`
+- [x] `./scripts/check.sh` exits 0
 
 ## Phase 2: other bugs (patch)
 

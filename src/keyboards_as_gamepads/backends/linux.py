@@ -371,11 +371,19 @@ class DeviceMonitor:
         self._stop_event.set()
         self._dirty.set()
 
+    _PREFERRED_KEY_NAMES: dict[int, str] = {
+        e.BTN_SOUTH: "BTN_SOUTH",
+        e.BTN_EAST: "BTN_EAST",
+        e.BTN_NORTH: "BTN_NORTH",
+        e.BTN_WEST: "BTN_WEST",
+        e.BTN_TRIGGER: "BTN_TRIGGER",
+    }
+
     @staticmethod
     def _event_label(ev_type: int, code: int) -> str:
         if ev_type == e.EV_KEY:
-            if code == e.BTN_SOUTH:
-                return "BTN_SOUTH"
+            if code in DeviceMonitor._PREFERRED_KEY_NAMES:
+                return DeviceMonitor._PREFERRED_KEY_NAMES[code]
             name = e.KEY.get(code) or e.BTN.get(code)
             if isinstance(name, (tuple, list)):
                 for candidate in name:
@@ -846,36 +854,54 @@ class GamepadBridgeWorker:
         virtual: UInput,
         src_ranges: dict[int, tuple[int, int]],
         has_analog_triggers: bool,
+        axis_remap: dict[int, int] | None = None,
+        ignored_axes: set[int] | None = None,
     ) -> None:
+        remap = axis_remap or {}
+        ignored = ignored_axes or set()
         active = set(dev.active_keys())
         for src_code, dst_code in GAMEPAD_BUTTON_MAP.items():
             val = 0 if src_code in self._blocked_keys else int(src_code in active)
             virtual.write(e.EV_KEY, dst_code, val)
 
+        written_axes: set[int] = set()
         for axis in STICKS + TRIGGERS + HAT:
+            if axis in ignored:
+                continue
+            dst_axis = remap.get(axis, axis)
             if axis in self._blocked_axes:
-                virtual.write(e.EV_ABS, axis, self.profile_cfg["stick_range"][1] if axis in STICKS else 0)
+                virtual.write(e.EV_ABS, dst_axis, self.profile_cfg["stick_range"][1] if dst_axis in STICKS else 0)
+                written_axes.add(dst_axis)
                 continue
             if axis in src_ranges:
                 try:
                     raw = dev.absinfo(axis).value
                 except OSError:
                     continue
-                mapped = self._map_axis(axis, raw, src_ranges)
-                virtual.write(e.EV_ABS, axis, mapped)
-                if self.profile_cfg["digital_triggers"] and axis in TRIGGER_BUTTONS:
-                    virtual.write(e.EV_KEY, TRIGGER_BUTTONS[axis], int(mapped > 10))
-            elif axis in STICKS:
-                virtual.write(e.EV_ABS, axis, self.profile_cfg["stick_range"][1])
-            else:
-                virtual.write(e.EV_ABS, axis, 0)
+                if dst_axis != axis:
+                    raw_min, raw_max = src_ranges[axis]
+                    stick_min, _, stick_max = self.profile_cfg["stick_range"]
+                    mapped = _scale_axis(raw, raw_min, raw_max, stick_min, stick_max)
+                else:
+                    mapped = self._map_axis(axis, raw, src_ranges)
+                virtual.write(e.EV_ABS, dst_axis, mapped)
+                written_axes.add(dst_axis)
+                if self.profile_cfg["digital_triggers"] and dst_axis in TRIGGER_BUTTONS:
+                    virtual.write(e.EV_KEY, TRIGGER_BUTTONS[dst_axis], int(mapped > 10))
+            elif dst_axis not in written_axes:
+                virtual.write(e.EV_ABS, dst_axis, self.profile_cfg["stick_range"][1] if dst_axis in STICKS else 0)
+                written_axes.add(dst_axis)
+
+        for dst_axis in STICKS + TRIGGERS + HAT:
+            if dst_axis not in written_axes:
+                virtual.write(e.EV_ABS, dst_axis, self.profile_cfg["stick_range"][1] if dst_axis in STICKS else 0)
 
         if not has_analog_triggers:
             for btn_code, trig_axis in DIGITAL_TRIGGER_TO_AXIS.items():
                 pressed = int(btn_code in active)
                 virtual.write(e.EV_ABS, trig_axis, 255 if pressed else 0)
-                if self.profile_cfg["digital_triggers"]:
-                    virtual.write(e.EV_KEY, btn_code, pressed)
+                if self.profile_cfg["digital_triggers"] and trig_axis in TRIGGER_BUTTONS:
+                    virtual.write(e.EV_KEY, TRIGGER_BUTTONS[trig_axis], pressed)
 
         virtual.syn()
 
@@ -930,7 +956,7 @@ class GamepadBridgeWorker:
             is_grabbed = True
             hidraw_nodes = _find_matching_hidraw(self.dev_path, dev.phys or "")
             hidraw_fds, locked_nodes = _lock_hidraw_nodes(hidraw_nodes)
-            self._sync_state(dev, virtual, src_ranges, has_analog_triggers)
+            self._sync_state(dev, virtual, src_ranges, has_analog_triggers, axis_remap, ignored_axes)
             self._status("bridged", self.profile)
             self._log(f"[{self.name}] BRIDGED ({dev.name} -> profile={self.profile})")
             if locked_nodes:
@@ -1012,7 +1038,7 @@ class GamepadBridgeWorker:
                         elif event.type == e.EV_SYN and event.code == e.SYN_REPORT:
                             virtual.syn()
                         elif event.type == e.EV_SYN and event.code == e.SYN_DROPPED:
-                            self._sync_state(dev, virtual, src_ranges, has_analog_triggers)
+                            self._sync_state(dev, virtual, src_ranges, has_analog_triggers, axis_remap, ignored_axes)
         except OSError as exc:
             if exc.errno == errno.ENODEV:
                 self._log(f"[{self.name}] Controller disconnected (ENODEV).")

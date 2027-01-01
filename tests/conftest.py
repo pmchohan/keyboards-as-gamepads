@@ -41,7 +41,7 @@ def fake_pad(monkeypatch):
     read_fd, write_fd = os.pipe()
     os.write(write_fd, b"x")  # keeps select() ready
 
-    def run(axes, events=(), profile="x360", blocked_inputs=None, blocked_replacements=None):
+    def run(axes, events=(), profile="x360", blocked_inputs=None, blocked_replacements=None, abs_values=None, active_keys=None):
         statuses, outputs = [], []
         worker = linux.GamepadBridgeWorker(
             "/dev/input/fake", "test",
@@ -62,10 +62,10 @@ def fake_pad(monkeypatch):
                 return {e.EV_ABS: [(a, SimpleNamespace(min=0, max=255)) for a in axes]}
 
             def absinfo(self, axis):
-                return SimpleNamespace(value=128)
+                return SimpleNamespace(value=(abs_values or {}).get(axis, 128))
 
             def active_keys(self):
-                return []
+                return list(active_keys or ())
 
             def read(self):
                 worker.stop()

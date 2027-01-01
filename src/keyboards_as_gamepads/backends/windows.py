@@ -9,8 +9,6 @@ from typing import Callable
 from ..config import (
     DEFAULT_BINDINGS,
     DEFAULT_TOGGLE_KEYS,
-    DIRECTION_ACTIONS,
-    RIGHT_STICK_ACTIONS,
     TOGGLE_COOLDOWN,
     format_key_name,
 )
@@ -72,11 +70,15 @@ def _is_key_up(stroke) -> bool:
 def check_permissions(_denied_paths: list[str]) -> str | None:
     missing: list[str] = []
     try:
-        import vgamepad as vg  # noqa: F401
+        import importlib.util
+        if importlib.util.find_spec("vgamepad") is None:
+            raise ImportError("vgamepad not found")
     except Exception:
         missing.append("vgamepad / ViGEmBus 1.22.0 driver")
     try:
-        import interception  # noqa: F401
+        import importlib.util
+        if importlib.util.find_spec("interception") is None:
+            raise ImportError("interception not found")
     except Exception:
         missing.append("interception-python / Interception driver")
 
@@ -512,6 +514,31 @@ class GamepadBridgeWorker(ControllerWorker):
             joy.init()
 
             pad = vg.VDS4Gamepad() if self.profile == "ds4" else vg.VX360Gamepad()
+            x360_btn_map = {
+                "BTN_SOUTH": vg.XUSB_BUTTON.XUSB_GAMEPAD_A,
+                "BTN_EAST": vg.XUSB_BUTTON.XUSB_GAMEPAD_B,
+                "BTN_WEST": vg.XUSB_BUTTON.XUSB_GAMEPAD_X,
+                "BTN_NORTH": vg.XUSB_BUTTON.XUSB_GAMEPAD_Y,
+                "BTN_TL": vg.XUSB_BUTTON.XUSB_GAMEPAD_LEFT_SHOULDER,
+                "BTN_TR": vg.XUSB_BUTTON.XUSB_GAMEPAD_RIGHT_SHOULDER,
+                "BTN_SELECT": vg.XUSB_BUTTON.XUSB_GAMEPAD_BACK,
+                "BTN_START": vg.XUSB_BUTTON.XUSB_GAMEPAD_START,
+                "BTN_MODE": vg.XUSB_BUTTON.XUSB_GAMEPAD_GUIDE,
+                "BTN_THUMBL": vg.XUSB_BUTTON.XUSB_GAMEPAD_LEFT_THUMB,
+                "BTN_THUMBR": vg.XUSB_BUTTON.XUSB_GAMEPAD_RIGHT_THUMB,
+            }
+            ds4_btn_map = {
+                "BTN_SOUTH": vg.DS4_BUTTONS.DS4_BUTTON_CROSS,
+                "BTN_EAST": vg.DS4_BUTTONS.DS4_BUTTON_CIRCLE,
+                "BTN_WEST": vg.DS4_BUTTONS.DS4_BUTTON_SQUARE,
+                "BTN_NORTH": vg.DS4_BUTTONS.DS4_BUTTON_TRIANGLE,
+                "BTN_TL": vg.DS4_BUTTONS.DS4_BUTTON_SHOULDER_LEFT,
+                "BTN_TR": vg.DS4_BUTTONS.DS4_BUTTON_SHOULDER_RIGHT,
+                "BTN_SELECT": vg.DS4_BUTTONS.DS4_BUTTON_SHARE,
+                "BTN_START": vg.DS4_BUTTONS.DS4_BUTTON_OPTIONS,
+                "BTN_THUMBL": vg.DS4_BUTTONS.DS4_BUTTON_THUMB_LEFT,
+                "BTN_THUMBR": vg.DS4_BUTTONS.DS4_BUTTON_THUMB_RIGHT,
+            }
             self._status("bridged", self.profile)
             self._log(f"[{self.name}] BRIDGED ({joy.get_name()} -> profile={self.profile})")
 
@@ -526,8 +553,10 @@ class GamepadBridgeWorker(ControllerWorker):
                     if pressed and on_activity is not None:
                         on_activity(self.kbd_path, "")
                     target = replacements.get(b_name, b_name)
-                    if target in _X360_BTN_MAP:
-                        btn = _X360_BTN_MAP[target] if self.profile == "x360" else _DS4_BTN_MAP[target]
+                    if target in x360_btn_map:
+                        btn = x360_btn_map[target] if self.profile == "x360" else ds4_btn_map.get(target)
+                        if btn is None:
+                            continue
                         if pressed:
                             pad.press_button(button=btn)
                         else:

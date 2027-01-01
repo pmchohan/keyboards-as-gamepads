@@ -2,6 +2,14 @@
 
 All notable changes to **Keyboards as Gamepads** are documented in this file.
 
+## [0.4.1] - 2027-01-01
+
+### Fixed
+- Generic HID / DragonRise USB controller axis mapping (`ABS_RX` kept as Right Stick X, `ABS_RZ` remapped to Right Stick Y, noisy `ABS_Z` ignored, and `BTN_TRIGGER`–`BTN_BASE6` + digital triggers mapped).
+- `_event_label` now picks canonical button names (`BTN_SOUTH`, `BTN_EAST`, `BTN_NORTH`, `BTN_WEST`, `BTN_TRIGGER`) instead of alias tuples.
+- Friendly input names in `Block Faulty Inputs` dialog (`Right Stick X`, `Button 1 (Y / Triangle)`, etc.).
+- Default player name changed to `Virtual Pad P{N}` so switching profiles doesn't keep `X360` in the name.
+
 ## [v1.2b] (0.4.0) - 2026-12-30
 
 ### Added

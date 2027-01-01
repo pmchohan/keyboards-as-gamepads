@@ -13,7 +13,6 @@ from keyboards_as_gamepads.backends import windows
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.xfail(strict=True, reason="plan 1.3: gui imports evdev on Windows")
 def test_gui_imports_without_evdev():
     code = (
         "import sys, PySide6.QtWidgets; sys.modules['evdev'] = None; sys.platform = 'win32';"
@@ -44,7 +43,6 @@ def bridge(monkeypatch, profile):
     return statuses, vg
 
 
-@pytest.mark.xfail(strict=True, reason="plan 1.4: button maps are undefined")
 def test_controller_bridge_runs(monkeypatch):
     statuses, _ = bridge(monkeypatch, "x360")
     assert "error" not in statuses
