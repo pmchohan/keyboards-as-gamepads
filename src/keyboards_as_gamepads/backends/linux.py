@@ -939,7 +939,7 @@ class GamepadBridgeWorker:
             has_analog_triggers = (e.ABS_Z in src_ranges or e.ABS_RZ in src_ranges) and not is_generic_rs
             if is_generic_rs and has_rx_only:
                 axis_remap = {e.ABS_RZ: e.ABS_RY}
-                ignored_axes = {e.ABS_Z}
+                ignored_axes = set()
             elif is_generic_rs:
                 axis_remap = {e.ABS_Z: e.ABS_RX, e.ABS_RZ: e.ABS_RY}
                 ignored_axes = {e.ABS_RX}

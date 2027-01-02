@@ -5,10 +5,15 @@ All notable changes to **Keyboards as Gamepads** are documented in this file.
 ## [0.4.1] - 2027-01-01
 
 ### Fixed
-- Generic HID / DragonRise USB controller axis mapping (`ABS_RX` kept as Right Stick X, `ABS_RZ` remapped to Right Stick Y, noisy `ABS_Z` ignored, and `BTN_TRIGGER`–`BTN_BASE6` + digital triggers mapped).
+- Generic HID / DragonRise USB controller axis mapping (`ABS_RX` kept as Right Stick X, `ABS_RZ` remapped to Right Stick Y, and `BTN_TRIGGER`–`BTN_BASE6` + digital triggers mapped). `ABS_Z` is no longer auto-ignored—users can block it per controller if noisy.
 - `_event_label` now picks canonical button names (`BTN_SOUTH`, `BTN_EAST`, `BTN_NORTH`, `BTN_WEST`, `BTN_TRIGGER`) instead of alias tuples.
 - Friendly input names in `Block Faulty Inputs` dialog (`Right Stick X`, `Button 1 (Y / Triangle)`, etc.).
 - Default player name changed to `Virtual Pad P{N}` so switching profiles doesn't keep `X360` in the name.
+- Atomic `bindings.json` saves with automatic `bindings.json.bak` backup if a corrupt config is detected.
+- Prevented `stopped` status from overwriting `error` status in Linux and Windows workers.
+- Scoped Linux `hidraw` udev rule to game controllers (`ENV{ID_INPUT_JOYSTICK}=="1"`) and documented `input` group security risk in `README.md`.
+- Windows backend: removed Linux-only imports from `gui.py`, defined X360/DS4 button maps, fixed `sony` profile check, declared `pygame`, pinned `interception-python==1.13.6`, used `devices[idx].get_HWID()` for listing, polled controllers when idle, and restored real driver imports in `check_permissions()`.
+- Added GPL-3.0 `LICENSE` and pinned SHA-256 hashes for Windows driver downloads (`ViGEmBus`, `Interception`, `HidHide`).
 
 ## [v1.2b] (0.4.0) - 2026-12-30
 

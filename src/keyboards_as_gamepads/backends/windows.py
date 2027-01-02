@@ -69,16 +69,14 @@ def _is_key_up(stroke) -> bool:
 
 def check_permissions(_denied_paths: list[str]) -> str | None:
     missing: list[str] = []
+    import importlib
+
     try:
-        import importlib.util
-        if importlib.util.find_spec("vgamepad") is None:
-            raise ImportError("vgamepad not found")
+        importlib.import_module("vgamepad")
     except Exception:
         missing.append("vgamepad / ViGEmBus 1.22.0 driver")
     try:
-        import importlib.util
-        if importlib.util.find_spec("interception") is None:
-            raise ImportError("interception not found")
+        importlib.import_module("interception")
     except Exception:
         missing.append("interception-python / Interception driver")
 
