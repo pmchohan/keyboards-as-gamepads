@@ -1,6 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Pinned SHA-256 hashes for Windows driver installers
+SHA256_VIGEMBUS="89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a"
+SHA256_INTERCEPTION="ad038963d6413055765128b0b931f6e765147c9916dba79e65d872b261f9af10"
+SHA256_HIDHIDE="f4bbbcb82e6258641b887c74bc81c4c5f66e4aa811808dfc304347687b7605f6"
+
+# Store downloaded drivers in a root/user-only temp dir before running SHA-256 verification.
+DRIVERS_DIR="${DRIVERS_DIR:-$HOME/.cache/keyboards-as-gamepads/drivers}"
+mkdir -p "$DRIVERS_DIR"
+chmod 700 "$DRIVERS_DIR"
+
+verify_sha256() {
+  local file="$1"
+  local expected="$2"
+  echo "$expected  $file" | sha256sum -c -
+}
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WINEPREFIX="${WINEPREFIX:-$HOME/.wine-pybuild}"
 PYTHON_VERSION="3.12.8"

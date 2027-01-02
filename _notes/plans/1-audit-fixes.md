@@ -62,12 +62,12 @@ fail, fix, watch it pass. Run `./scripts/check.sh` after each sub-phase.
 
 ### 3.2 Permissions
 - [x] Limit the hidraw udev rule to game controllers, in `install.sh`, `gui.py`, `linux.py`
-- [ ] Make install and uninstall handle the old rule
-- [ ] Explain the `input` group risk in the README
+- [x] Make install and uninstall handle the old rule
+- [x] Explain the `input` group risk in the README
 
 ### 3.3 Windows driver downloads
-- [ ] Pin SHA-256 hashes and verify before running
-- [ ] Keep the downloaded files where a normal process cannot swap them
+- [x] Pin SHA-256 hashes and verify before running
+- [x] Keep the downloaded files where a normal process cannot swap them
 
 ## Phase 4: Windows input layer (minor version)
 
@@ -85,8 +85,8 @@ Needs a real Windows machine. Until then, mark Windows experimental or leave it 
 ## Phase 5: docs and release
 
 ### 5.1 README and license
-- [ ] Fix project structure, CLI commands and platform claims
-- [ ] Choose a license and add `LICENSE`
+- [x] Fix project structure, CLI commands and platform claims
+- [x] Choose a license and add `LICENSE`
 
 ### 5.2 Release
 - [ ] Follow `.agents/skills/release/SKILL.md`

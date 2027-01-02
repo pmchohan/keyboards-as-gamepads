@@ -31,6 +31,8 @@ keyboards-as-gamepads
 ```
 
 > **Note:** After running `./install.sh`, **log out and back in** once so your user picks up the `input` group permission for `/dev/input/event*` and `/dev/uinput`.
+>
+> **Security note:** Membership in the `input` group lets any process running as your user read raw keyboard and mouse events. The `hidraw` udev rule is scoped to game controllers (`ENV{ID_INPUT_JOYSTICK}=="1"`).
 
 ## Features
 
@@ -38,8 +40,8 @@ keyboards-as-gamepads
 - **Live device identification**: Press any key, button, D-pad, trigger, or move a stick past the deadzone to light up its row in the GUI so you instantly know which device is which.
 - **Zero key-leak passthrough toggle**: Press `F10` or `NumLock` on a player's keyboard to switch between **Gamepad** and **Passthrough** mode without leaking `^[[21~` or triggering shortcuts.
 - **Controller profiles**: Choose `x360` (Blur / general Xbox 360 games), `tekken` (D-pad only), or `sony` (DualShock 4 v2).
-- **GUI & CLI**: Use the `PySide6` desktop app (also added to your app launcher) or run `multi_kbd_controller.py` directly from the terminal.
-- **Linux-only**: Uses the Linux `evdev` and `uinput` kernel interfaces.
+- **GUI & CLI**: Use the `PySide6` desktop app (also added to your app launcher) or run `keyboards-as-gamepads-cli` directly from the terminal.
+- **Platforms**: Linux (`evdev` / `uinput`) is supported. Windows (`vgamepad` / `interception-python` / `pygame`) is experimental until verified on a real Windows machine.
 
 ## Usage
 
@@ -60,13 +62,13 @@ keyboards-as-gamepads
 
 ```bash
 # Default (Xbox 360: D-pad + Left Stick, best for Blur)
-python3 multi_kbd_controller.py /dev/input/event24 "Virtual X360 P1"
+keyboards-as-gamepads-cli /dev/input/event24 "Virtual Pad P1"
 
 # Tekken (Xbox 360: D-pad only)
-python3 multi_kbd_controller.py --profile tekken /dev/input/event24 "Virtual X360 P1"
+keyboards-as-gamepads-cli --profile tekken /dev/input/event24 "Virtual Pad P1"
 
 # Sony DualShock 4 v2 (054c:09cc)
-python3 multi_kbd_controller.py --profile sony /dev/input/event24 "Virtual DS4 P1"
+keyboards-as-gamepads-cli --profile sony /dev/input/event24 "Virtual Pad P1"
 ```
 
 ## Profiles
@@ -93,10 +95,22 @@ python3 multi_kbd_controller.py --profile sony /dev/input/event24 "Virtual DS4 P
 ```text
 keyboards-as-gamepads/
 ├── assets/
-│   └── icon.svg               # Scalable app & README icon
-├── install.sh                 # One-shot udev/group setup + launcher installer
-├── multi_kbd_controller.py    # Core evdev/uinput backend & CLI
-├── multi_kbd_gui.py           # PySide6 desktop app
+│   └── icon.svg                        # Scalable app & README icon
+├── src/keyboards_as_gamepads/
+│   ├── backends/
+│   │   ├── base.py                     # Shared backend types
+│   │   ├── linux.py                    # evdev/uinput backend
+│   │   └── windows.py                  # Experimental Windows backend
+│   ├── block_dialog.py                 # Faulty input block & replace dialog
+│   ├── cli.py                          # CLI entry point
+│   ├── config.py                       # Config & atomic bindings persistence
+│   ├── gui.py                          # PySide6 desktop app
+│   └── mapping_dialog.py               # 2D controller mapping dialog
+├── scripts/                            # Build, check & uninstall scripts
+├── tests/                              # pytest test suite
+├── install.sh                          # Linux installer (udev/group + launcher)
+├── pyproject.toml
+├── CHANGELOG.md
 └── README.md
 ```
 
@@ -111,8 +125,9 @@ keyboards-as-gamepads/
 - [python-evdev](https://github.com/gvalkov/python-evdev) — Linux `evdev` / `uinput` bindings
 - [ViGEmBus](https://github.com/nefarius/ViGEmBus) & [vgamepad](https://github.com/yannbouteiller/vgamepad) — Windows virtual Xbox 360 / DualShock 4 emulation
 - [Interception](https://github.com/oblitum/Interception) & [interception-python](https://github.com/kennyhcy/interception-python) — Windows per-keyboard input capture & blocking
+- [HidHide](https://github.com/nefarius/HidHide) — Windows driver for hiding physical controllers from games
 - [PyInstaller](https://pyinstaller.org/) & [AppImageKit](https://github.com/AppImage/AppImageKit) — Standalone packaging
 
 ## License
 
-No license file has been added yet. Please add a `LICENSE` file before distributing.
+Licensed under the [GNU General Public License v3.0](LICENSE) — Copyright (C) 2027 `pmchohan`.
