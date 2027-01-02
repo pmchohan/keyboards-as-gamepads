@@ -110,6 +110,7 @@ begin
         '$vigem = Join-Path $env:TEMP "ViGEmBus_1.22.0.exe"' + #13#10 +
         'Write-Host "Downloading ViGEmBus 1.22.0..."' + #13#10 +
         'Invoke-WebRequest -Uri "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe" -OutFile $vigem' + #13#10 +
+        'if ((Get-FileHash -Algorithm SHA256 -Path $vigem).Hash.ToLower() -ne "89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a") { throw "ViGEmBus SHA-256 verification failed." }' + #13#10 +
         'Write-Host "Installing ViGEmBus 1.22.0..."' + #13#10 +
         'Start-Process -FilePath $vigem -ArgumentList "/quiet /norestart" -Wait' + #13#10;
     end;
@@ -122,6 +123,7 @@ begin
         'if (Test-Path $ext) { Remove-Item -Recurse -Force $ext }' + #13#10 +
         'Write-Host "Downloading Interception 1.0.1..."' + #13#10 +
         'Invoke-WebRequest -Uri "https://github.com/oblitum/Interception/releases/download/v1.0.1/Interception.zip" -OutFile $zip' + #13#10 +
+        'if ((Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLower() -ne "ad038963d6413055765128b0b931f6e765147c9916dba79e65d872b261f9af10") { throw "Interception SHA-256 verification failed." }' + #13#10 +
         'Expand-Archive -Path $zip -DestinationPath $ext -Force' + #13#10 +
         '$inst = Get-ChildItem -Path $ext -Recurse -Filter "install-interception.exe" | Select-Object -First 1' + #13#10 +
         'if (-not $inst) { throw "install-interception.exe not found in archive." }' + #13#10 +

@@ -61,7 +61,7 @@ fail, fix, watch it pass. Run `./scripts/check.sh` after each sub-phase.
 - [x] `test_corrupt_config_is_not_lost` passes
 
 ### 3.2 Permissions
-- [x] Limit the hidraw udev rule to game controllers, in `install.sh`, `gui.py`, `linux.py`
+- [ ] Limit the hidraw udev rule to game controllers, in `install.sh`, `gui.py`, `linux.py`
 - [x] Make install and uninstall handle the old rule
 - [x] Explain the `input` group risk in the README
 

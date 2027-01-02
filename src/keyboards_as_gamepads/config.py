@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 
 TOGGLE_COOLDOWN = 0.35
@@ -101,9 +102,10 @@ def load_all_bindings() -> dict[str, dict]:
         data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except json.JSONDecodeError:
+        backup = CONFIG_PATH.with_name(f"{CONFIG_PATH.name}.bak")
         try:
-            backup = CONFIG_PATH.with_name(f"{CONFIG_PATH.name}.bak")
             backup.write_bytes(CONFIG_PATH.read_bytes())
+            print(f"Warning: corrupt config {CONFIG_PATH} backed up to {backup}", file=sys.stderr)
         except OSError:
             pass
         return {}

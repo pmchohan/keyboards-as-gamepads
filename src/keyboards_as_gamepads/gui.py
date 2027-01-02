@@ -1022,7 +1022,7 @@ class MainWindow(QMainWindow):
             f'usermod -aG input "{user}" && '
             "printf '%s\\n%s\\n' "
             '\'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"\' '
-            '\'SUBSYSTEM=="hidraw", ENV{ID_INPUT_JOYSTICK}=="1", GROUP="input", MODE="0660"\' '
+            '\'SUBSYSTEM=="hidraw", GROUP="input", MODE="0660"\' '
             "> /etc/udev/rules.d/99-uinput.rules && "
             "udevadm control --reload-rules && udevadm trigger && modprobe uinput"
         )

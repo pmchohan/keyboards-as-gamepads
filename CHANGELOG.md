@@ -11,7 +11,7 @@ All notable changes to **Keyboards as Gamepads** are documented in this file.
 - Default player name changed to `Virtual Pad P{N}` so switching profiles doesn't keep `X360` in the name.
 - Atomic `bindings.json` saves with automatic `bindings.json.bak` backup if a corrupt config is detected.
 - Prevented `stopped` status from overwriting `error` status in Linux and Windows workers.
-- Scoped Linux `hidraw` udev rule to game controllers (`ENV{ID_INPUT_JOYSTICK}=="1"`) and documented `input` group security risk in `README.md`.
+- Restored the broad Linux `hidraw` udev rule (`SUBSYSTEM=="hidraw", GROUP="input", MODE="0660"`) so controller locking works reliably, and documented the `input` group security risk in `README.md`.
 - Windows backend: removed Linux-only imports from `gui.py`, defined X360/DS4 button maps, fixed `sony` profile check, declared `pygame`, pinned `interception-python==1.13.6`, used `devices[idx].get_HWID()` for listing, polled controllers when idle, and restored real driver imports in `check_permissions()`.
 - Added GPL-3.0 `LICENSE` and pinned SHA-256 hashes for Windows driver downloads (`ViGEmBus`, `Interception`, `HidHide`).
 

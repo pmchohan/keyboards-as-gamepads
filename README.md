@@ -32,7 +32,7 @@ keyboards-as-gamepads
 
 > **Note:** After running `./install.sh`, **log out and back in** once so your user picks up the `input` group permission for `/dev/input/event*` and `/dev/uinput`.
 >
-> **Security note:** Membership in the `input` group lets any process running as your user read raw keyboard and mouse events. The `hidraw` udev rule is scoped to game controllers (`ENV{ID_INPUT_JOYSTICK}=="1"`).
+> **Security note:** Membership in the `input` group lets any process running as your user read raw keyboard and mouse events, and the `hidraw` udev rule (`SUBSYSTEM=="hidraw", GROUP="input", MODE="0660"`) grants access to raw HID devices.
 
 ## Features
 

@@ -60,11 +60,11 @@ _FILTER_KEY_ALL = 0xFFFF
 
 
 def _stroke_key_id(stroke) -> tuple[int, bool]:
-    return (int(stroke.code), bool(stroke.state & _KEY_E0))
+    return (int(stroke.code), bool(stroke.flags & _KEY_E0))
 
 
 def _is_key_up(stroke) -> bool:
-    return bool(stroke.state & _KEY_UP)
+    return bool(stroke.flags & _KEY_UP)
 
 
 def check_permissions(_denied_paths: list[str]) -> str | None:
@@ -220,14 +220,14 @@ class DeviceMonitor:
                     except Exception:
                         pass
 
-                device = ctx.wait(100)
-                if not device:
+                device = ctx.await_input(100)
+                if device is None:
                     continue
-                stroke = ctx.receive(device)
+                stroke = ctx.devices[device].receive()
                 if stroke is None:
                     continue
                 # Always pass through immediately in passive monitor mode.
-                ctx.send(device, stroke)
+                ctx.devices[device].send(stroke)
                 with self._paths_lock:
                     watched = device in self._ids
                 if watched and not _is_key_up(stroke):
@@ -422,15 +422,15 @@ class ControllerWorker:
                         self._status("gamepad", self.profile)
                         self._log(f"[{self.name}] CONNECTED (gamepad, profile={self.profile})")
 
-                device = ctx.wait(100)
-                if not device:
+                device = ctx.await_input(100)
+                if device is None:
                     continue
-                stroke = ctx.receive(device)
+                stroke = ctx.devices[device].receive()
                 if stroke is None:
                     continue
 
                 if device != self.kbd_id:
-                    ctx.send(device, stroke)
+                    ctx.devices[device].send(stroke)
                     continue
 
                 sc = _stroke_key_id(stroke)
@@ -452,7 +452,7 @@ class ControllerWorker:
                     continue
 
                 if not self.gamepad_mode:
-                    ctx.send(device, stroke)
+                    ctx.devices[device].send(stroke)
                     continue
 
                 action = self._action_by_sc.get(sc)

@@ -207,7 +207,7 @@ def check_permissions(denied_paths: list[str]) -> str | None:
         'sudo usermod -aG input "$USER" && '
         "printf '%s\\n%s\\n' "
         "'KERNEL==\"uinput\", GROUP=\"input\", MODE=\"0660\", OPTIONS+=\"static_node=uinput\"' "
-        "'SUBSYSTEM==\"hidraw\", ENV{ID_INPUT_JOYSTICK}==\"1\", GROUP=\"input\", MODE=\"0660\"' "
+        "'SUBSYSTEM==\"hidraw\", GROUP=\"input\", MODE=\"0660\"' "
         "| sudo tee /etc/udev/rules.d/99-uinput.rules && "
         "sudo udevadm control --reload-rules && sudo udevadm trigger"
     )
